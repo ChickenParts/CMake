@@ -62,6 +62,7 @@ if(NOT CMake_TEST_EXTERNAL_CMAKE)
   set(CMake_BIN_DIR ${CMake_BINARY_DIR}/bin)
 
   include(CMakeDependentOption)
+  option(CMake_ENABLE_CURL "Enable CMake downloads, uploads, and the CTest executable" ON)
 
   # Allow the user to enable/disable all system utility library options by
   # defining CMAKE_USE_SYSTEM_LIBRARIES or CMAKE_USE_SYSTEM_LIBRARY_${util}.
@@ -123,6 +124,9 @@ if(NOT CMake_TEST_EXTERNAL_CMAKE)
   mark_as_advanced(CMAKE_USE_SYSTEM_KWIML)
 
   # Mention to the user what system libraries are being used.
+  if(NOT CMake_ENABLE_CURL)
+    list(REMOVE_ITEM UTILITIES CURL NGHTTP2)
+  endif()
   if(CMAKE_USE_SYSTEM_CURL)
     # Avoid messaging about curl-only dependencies.
     list(REMOVE_ITEM UTILITIES NGHTTP2)

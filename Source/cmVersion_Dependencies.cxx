@@ -9,7 +9,9 @@
 #  include <vector>
 
 #  include <cm3p/archive.h>
-#  include <cm3p/curl/curl.h>
+#  ifndef CMake_NO_CURL
+#    include <cm3p/curl/curl.h>
+#  endif
 #  include <cm3p/expat.h>
 #  include <cm3p/json/version.h>
 #  include <cm3p/kwiml/version.h>
@@ -75,6 +77,7 @@ cmVersion::CollectDependencyInfo()
     deps.emplace_back(std::move(info));
   }
 
+#  ifndef CMake_NO_CURL
   // CURL
   {
     curl_version_info_data* curlVersion = curl_version_info(CURLVERSION_NOW);
@@ -157,6 +160,8 @@ cmVersion::CollectDependencyInfo()
       }
     }
   }
+
+#  endif
 
   // EXPAT
   {

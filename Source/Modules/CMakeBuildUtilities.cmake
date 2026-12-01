@@ -137,8 +137,10 @@ else()
 endif()
 
 #---------------------------------------------------------------------
-# Build Curl library for CTest.
-if(CMAKE_USE_SYSTEM_CURL)
+# Build Curl for CMake transfers and CTest.
+if(NOT CMake_ENABLE_CURL)
+  # The offline CLI has no curl dependency.
+elseif(CMAKE_USE_SYSTEM_CURL)
   find_package(CURL)
   if(NOT CURL_FOUND)
     message(FATAL_ERROR

@@ -64,10 +64,13 @@
 #include "cmWorkingDirectory.h"
 #include "cmake.h"
 
-#if !defined(CMAKE_BOOTSTRAP)
+#if !defined(CMAKE_BOOTSTRAP) && !defined(CMake_NO_CURL)
 #  include <cm3p/curl/curl.h>
 
 #  include "cmCurl.h"
+#endif
+
+#if !defined(CMAKE_BOOTSTRAP)
 #  include "cmFileLockResult.h"
 #endif
 
@@ -1696,7 +1699,7 @@ bool HandleNativePathCommand(std::vector<std::string> const& args,
   return HandlePathCommand(args, ToNativePath, status);
 }
 
-#if !defined(CMAKE_BOOTSTRAP)
+#if !defined(CMAKE_BOOTSTRAP) && !defined(CMake_NO_CURL)
 
 bool const TLS_VERIFY_DEFAULT = true;
 std::string const TLS_VERSION_DEFAULT = "1.2";
@@ -1890,7 +1893,7 @@ private:
 bool HandleDownloadCommand(std::vector<std::string> const& args,
                            cmExecutionStatus& status)
 {
-#if !defined(CMAKE_BOOTSTRAP)
+#if !defined(CMAKE_BOOTSTRAP) && !defined(CMake_NO_CURL)
   auto i = args.begin();
   if (args.size() < 2) {
     status.SetError("DOWNLOAD must be called with at least two arguments.");
@@ -2390,7 +2393,11 @@ bool HandleDownloadCommand(std::vector<std::string> const& args,
 
   return true;
 #else
+#  ifdef CMake_NO_CURL
+  status.SetError("DOWNLOAD requires CMake built with curl support.");
+#  else
   status.SetError("DOWNLOAD not supported by bootstrap cmake.");
+#  endif
   return false;
 #endif
 }
@@ -2398,7 +2405,7 @@ bool HandleDownloadCommand(std::vector<std::string> const& args,
 bool HandleUploadCommand(std::vector<std::string> const& args,
                          cmExecutionStatus& status)
 {
-#if !defined(CMAKE_BOOTSTRAP)
+#if !defined(CMAKE_BOOTSTRAP) && !defined(CMake_NO_CURL)
   if (args.size() < 3) {
     status.SetError("UPLOAD must be called with at least three arguments.");
     return false;
@@ -2763,7 +2770,11 @@ bool HandleUploadCommand(std::vector<std::string> const& args,
 
   return true;
 #else
+#  ifdef CMake_NO_CURL
+  status.SetError("UPLOAD requires CMake built with curl support.");
+#  else
   status.SetError("UPLOAD not supported by bootstrap cmake.");
+#  endif
   return false;
 #endif
 }

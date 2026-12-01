@@ -80,7 +80,9 @@
 #if !defined(CMAKE_BOOTSTRAP)
 #  include <unordered_map>
 
-#  include <cm3p/curl/curl.h>
+#  ifndef CMake_NO_CURL
+#    include <cm3p/curl/curl.h>
+#  endif
 #  include <cm3p/json/writer.h>
 
 #  include "cmCMakePresetsArgs.h"
@@ -417,8 +419,6 @@ Json::Value cmake::ReportCapabilitiesJson() const
   std::vector<cmake::GeneratorInfo> generatorInfoList;
   this->GetRegisteredGenerators(generatorInfoList);
 
-  auto* curlVersion = curl_version_info(CURLVERSION_FIRST);
-
   JsonValueMapType generatorMap;
   for (cmake::GeneratorInfo const& gi : generatorInfoList) {
     if (gi.isAlias) { // skip aliases, they are there for compatibility reasons
@@ -458,7 +458,12 @@ Json::Value cmake::ReportCapabilitiesJson() const
   obj["instrumentation"]["dataVersion"]["major"] = dataVersion.Major;
   obj["instrumentation"]["dataVersion"]["minor"] = dataVersion.Minor;
   obj["serverMode"] = false;
-  obj["tls"] = static_cast<bool>(curlVersion->features & CURL_VERSION_SSL);
+#  ifndef CMake_NO_CURL
+  auto* curlVersion = curl_version_info(CURLVERSION_FIRST);
+  obj["tls"] = curlVersion && (curlVersion->features & CURL_VERSION_SSL);
+#  else
+  obj["tls"] = false;
+#  endif
 #  ifdef CMake_ENABLE_DEBUGGER
   obj["debugger"] = true;
 #  else

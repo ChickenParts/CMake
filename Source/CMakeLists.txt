@@ -162,8 +162,6 @@ add_library(
   cmCPackPropertiesGenerator.cxx
   cmCryptoHash.cxx
   cmCryptoHash.h
-  cmCurl.cxx
-  cmCurl.h
   cmRuleHelper.cxx
   cmRuleHelper.h
   cmRule.cxx
@@ -897,7 +895,6 @@ target_link_libraries(
   PUBLIC
     cmstd
     cmsys
-    CURL::libcurl
     EXPAT::EXPAT
     JsonCpp::JsonCpp
     $<TARGET_NAME_IF_EXISTS:kwiml::kwiml>
@@ -908,6 +905,14 @@ target_link_libraries(
     ZLIB::ZLIB
     llpkgc::llpkgc
   )
+
+if(CMake_ENABLE_CURL)
+  target_sources(CMakeLib PRIVATE cmCurl.cxx cmCurl.h)
+  target_link_libraries(CMakeLib PUBLIC CURL::libcurl)
+else()
+  set_property(SOURCE cmake.cxx cmFileCommand.cxx cmVersion_Dependencies.cxx
+    APPEND PROPERTY COMPILE_DEFINITIONS CMake_NO_CURL)
+endif()
 
 # Built-in cache variable documentation table.  This is a committed,
 # hand-edited translation unit consumed by cmCacheManager to provide
@@ -1182,6 +1187,7 @@ target_compile_definitions(CMakeLib PUBLIC ${CLANG_TIDY_DEFINITIONS})
 #
 # Build CTestLib
 #
+if(CMake_ENABLE_CURL)
 add_library(
   CTestLib
   cmCTest.cxx
@@ -1277,6 +1283,7 @@ if(CMake_BUILD_PCH)
   else()
     set_source_files_properties("LexerParser/cmCTestResourceGroupsLexer.cxx" PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
   endif()
+endif()
 endif()
 
 #
@@ -1443,9 +1450,11 @@ target_link_libraries(cmake PRIVATE CMakeLib ManifestLib)
 list(APPEND _tools cmake)
 
 # Build CTest executable
-add_executable(ctest ctest.cxx)
-target_link_libraries(ctest PRIVATE CTestLib ManifestLib)
-list(APPEND _tools ctest)
+if(CMake_ENABLE_CURL)
+  add_executable(ctest ctest.cxx)
+  target_link_libraries(ctest PRIVATE CTestLib ManifestLib)
+  list(APPEND _tools ctest)
+endif()
 
 # Build CPack executable
 add_executable(cpack CPack/cpack.cxx)
@@ -1456,7 +1465,7 @@ if(MSVC)
   # Many runs of these tools, such as most "cmake -E" commands, use none
   # of these system libraries.  Load them on first use instead of at
   # start-up.
-  foreach(tool IN ITEMS cmake ctest cpack)
+  foreach(tool IN LISTS _tools)
     foreach(dll IN ITEMS bcrypt crypt32 dbghelp iphlpapi ole32 oleaut32
                          powrprof psapi secur32 shell32 user32 ws2_32)
       target_link_options(${tool} PRIVATE "-DELAYLOAD:${dll}.dll")
