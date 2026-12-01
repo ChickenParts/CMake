@@ -515,8 +515,10 @@ int uv_run(uv_loop_t* loop, uv_run_mode mode) {
 
 int uv__win95_ansi(const char* utf8, char** result) {
   WCHAR* wide;
+  WCHAR* roundtrip;
   char* ansi;
   const unsigned char* p;
+  ssize_t units;
   int n;
   int err;
   BOOL lossy;
@@ -529,32 +531,49 @@ int uv__win95_ansi(const char* utf8, char** result) {
     *result = uv__strdup(utf8);
     return *result == NULL ? UV_ENOMEM : 0;
   }
-  n = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
-  if (n == 0)
-    return uv_translate_sys_error(GetLastError());
-  wide = uv__malloc((size_t) n * sizeof(*wide));
+  /* Win95 supports ANSI conversion but has no CP_UTF8 code page. */
+  units = uv_wtf8_length_as_utf16(utf8);
+  if (units < 0)
+    return (int) units;
+  if (units >= INT_MAX)
+    return UV_E2BIG;
+  wide = uv__malloc((size_t) units * sizeof(*wide));
   if (wide == NULL)
     return UV_ENOMEM;
-  if (!MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, n)) {
+  uv_wtf8_to_utf16(utf8, wide, units);
+  ansi = NULL;
+  roundtrip = NULL;
+  n = WideCharToMultiByte(CP_ACP, 0, wide, (int) units, NULL, 0, NULL, NULL);
+  if (n == 0) {
     err = uv_translate_sys_error(GetLastError());
-  } else {
-    n = WideCharToMultiByte(CP_ACP, 0, wide, -1, NULL, 0, NULL, NULL);
-    if (n == 0) {
-      err = uv_translate_sys_error(GetLastError());
-    } else if ((ansi = uv__malloc(n)) == NULL) {
-      err = UV_ENOMEM;
-    } else {
-      lossy = FALSE;
-      if (!WideCharToMultiByte(CP_ACP, 0, wide, -1, ansi, n, NULL, &lossy))
-        err = uv_translate_sys_error(GetLastError());
-      else
-        err = lossy ? UV_ECHARSET : 0;
-      if (err == 0)
-        *result = ansi;
-      else
-        uv__free(ansi);
-    }
+    goto done;
   }
+  ansi = uv__malloc(n);
+  roundtrip = uv__malloc((size_t) units * sizeof(*roundtrip));
+  if (ansi == NULL || roundtrip == NULL) {
+    err = UV_ENOMEM;
+    goto done;
+  }
+  lossy = FALSE;
+  if (!WideCharToMultiByte(CP_ACP, 0, wide, (int) units, ansi, n, NULL, &lossy)) {
+    err = uv_translate_sys_error(GetLastError());
+    goto done;
+  }
+  /* A best-fit conversion can change a character without using the
+   * default byte. Reject remapped paths and arguments as well. */
+  if (lossy || MultiByteToWideChar(CP_ACP, 0, ansi, n, roundtrip,
+                                  (int) units) != units ||
+      memcmp(wide, roundtrip, (size_t) units * sizeof(*wide)) != 0) {
+    err = UV_ECHARSET;
+    goto done;
+  }
+  *result = ansi;
+  ansi = NULL;
+  err = 0;
+
+done:
+  uv__free(roundtrip);
+  uv__free(ansi);
   uv__free(wide);
   return err;
 }
