@@ -3847,8 +3847,13 @@ int cmake::CheckBuildSystem()
 void cmake::TruncateOutputLog(char const* fname)
 {
   std::string fullPath = cmStrCat(this->GetHomeOutputDirectory(), '/', fname);
+#ifdef CMAKE_WIN95
+  cmSystemTools::Stat_t st;
+  if (cmSystemTools::Stat(fullPath, &st)) {
+#else
   struct stat st;
   if (::stat(fullPath.c_str(), &st)) {
+#endif
     return;
   }
   if (!this->State->GetInitializedCacheValue("CMAKE_CACHEFILE_DIR")) {

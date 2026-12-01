@@ -19,6 +19,7 @@
 namespace {
 UINT cmGetACP()
 {
+#  ifndef CMAKE_WIN95
   if (GetACP() == CP_UTF8) {
     // Detect the ANSI code page used by applications
     // without an activeCodePage UTF-8 manifest entry.
@@ -31,7 +32,28 @@ UINT cmGetACP()
       return static_cast<UINT>(dwACP);
     }
   }
+#  endif
   return CP_ACP;
+}
+
+int cmUtf8ToWide(char const* bytes, int count, wchar_t* wide, int capacity)
+{
+#  ifdef CMAKE_WIN95
+  if (count == 1 && capacity > 0 && bytes[0] == '\0') {
+    wide[0] = L'\0';
+    return 1;
+  }
+  std::wstring decoded;
+  if (!cmsys::Encoding::Win95Utf8ToWide(std::string(bytes, count), decoded) ||
+      decoded.size() > static_cast<size_t>(capacity)) {
+    return 0;
+  }
+  memcpy(wide, decoded.data(), decoded.size() * sizeof(wchar_t));
+  return static_cast<int>(decoded.size());
+#  else
+  return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes, count, wide,
+                             capacity);
+#  endif
 }
 }
 #endif
@@ -187,8 +209,7 @@ std::codecvt_base::result codecvt::Decode(mbstate_t& state, int size,
 
   // Convert the encoding.
   wchar_t wbuf[2];
-  int wlen =
-    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, buf, size, wbuf, 2);
+  int wlen = cmUtf8ToWide(buf, size, wbuf, 2);
   if (wlen <= 0) {
     return std::codecvt_base::error;
   }
@@ -222,8 +243,7 @@ std::codecvt_base::result codecvt::DecodePartial(mbstate_t& state,
 
   // Try converting the partial codepoint.
   wchar_t wbuf[2];
-  int wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, lstate.partial,
-                                 lstate.buffered, wbuf, 2);
+  int wlen = cmUtf8ToWide(lstate.partial, lstate.buffered, wbuf, 2);
   if (wlen <= 0) {
     return std::codecvt_base::error;
   }

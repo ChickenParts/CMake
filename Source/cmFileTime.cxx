@@ -34,12 +34,25 @@ bool cmFileTime::Load(std::string const& fileName)
   this->Time = fst.st_mtime * UtPerS;
 #  endif
 #else
-  // Windows version.  Get the modification time from extended file attributes.
+#  ifdef CMAKE_WIN95
+  std::string ansi;
+  if (!cmsys::Encoding::Win95ToAnsi(fileName, ansi) ||
+      ansi.find_first_of("*?") != std::string::npos) {
+    return false;
+  }
+  WIN32_FIND_DATAA fdata;
+  HANDLE search = FindFirstFileA(ansi.c_str(), &fdata);
+  if (search == INVALID_HANDLE_VALUE) {
+    return false;
+  }
+  FindClose(search);
+#  else
   WIN32_FILE_ATTRIBUTE_DATA fdata;
   if (!GetFileAttributesExW(cmsys::Encoding::ToWide(fileName).c_str(),
                             GetFileExInfoStandard, &fdata)) {
     return false;
   }
+#  endif
 
   // Copy the file time to the output location.
   using uint64 = unsigned long long;

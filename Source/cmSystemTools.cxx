@@ -212,6 +212,22 @@ std::string GetDosDriveWorkingDirectory(char letter)
 
 cmsys::Status ReadNameOnDisk(std::string const& path, std::string& name)
 {
+#  ifdef CMAKE_WIN95
+  std::string ansi;
+  if (!cmsys::Encoding::Win95ToAnsi(path, ansi) ||
+      ansi.find_first_of("*?") != std::string::npos) {
+    return cmsys::Status::Windows(ERROR_INVALID_NAME);
+  }
+  WIN32_FIND_DATAA entry;
+  HANDLE search = FindFirstFileA(ansi.c_str(), &entry);
+  if (search == INVALID_HANDLE_VALUE) {
+    return cmsys::Status::Windows_GetLastError();
+  }
+  FindClose(search);
+  return cmsys::Encoding::Win95ToUtf8(entry.cFileName, name)
+    ? cmsys::Status::Success()
+    : cmsys::Status::Windows(ERROR_NO_UNICODE_TRANSLATION);
+#  else
   std::wstring wp = cmsys::Encoding::ToWide(path);
   HANDLE h = CreateFileW(
     wp.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
@@ -255,6 +271,7 @@ cmsys::Status ReadNameOnDisk(std::string const& path, std::string& name)
   }
   CloseHandle(h);
   return cmsys::Status::Success();
+#  endif
 }
 #elif defined(__APPLE__)
 cmsys::Status ReadNameOnDiskIterateDir(std::string const& path,

@@ -278,6 +278,16 @@ bool Encoding::Win95ToUtf8(std::string const& s, std::string& out)
 {
   return Win95Convert(s, false, out);
 }
+
+bool Encoding::Win95Utf8ToWide(std::string const& s, std::wstring& out)
+{
+  std::wstring wide;
+  if (!Win95Utf8Decode(s, wide)) {
+    return false;
+  }
+  out.swap(wide);
+  return true;
+}
 #endif
 
 Encoding::CommandLineArguments Encoding::CommandLineArguments::Main(
