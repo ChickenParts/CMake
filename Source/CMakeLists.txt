@@ -909,6 +909,15 @@ target_link_libraries(
     llpkgc::llpkgc
   )
 
+if(WIN32)
+  option(CMake_USE_WIN95_PROCESS "Use the Win95 single-process backend" OFF)
+  if(CMake_USE_WIN95_PROCESS)
+    target_sources(CMakeLib PRIVATE cmWin95Process.cxx cmWin95Process.h)
+    set_property(SOURCE cmSystemTools.cxx APPEND PROPERTY
+      COMPILE_DEFINITIONS CMake_USE_WIN95_PROCESS)
+  endif()
+endif()
+
 # Built-in cache variable documentation table.  This is a committed,
 # hand-edited translation unit consumed by cmCacheManager to provide
 # fallback HELPSTRING values for cache entries that ship without one.

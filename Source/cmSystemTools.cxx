@@ -53,6 +53,10 @@
 #include "cmValue.h"
 #include "cmWorkingDirectory.h"
 
+#ifdef CMake_USE_WIN95_PROCESS
+#  include "cmWin95Process.h"
+#endif
+
 #if !defined(CMAKE_BOOTSTRAP)
 #  include <cm3p/archive.h>
 #  include <cm3p/archive_entry.h>
@@ -851,6 +855,52 @@ void cmSystemTools::MaybePrependCmdExe(std::vector<std::string>& cmdLine)
 #endif
 }
 
+#ifdef CMake_USE_WIN95_PROCESS
+namespace {
+// Quote for the child's CRT argument parser. There is no shell in this path.
+void AppendWin95Argument(std::string& line, std::string const& arg)
+{
+  line.push_back('"');
+  size_t backslashes = 0;
+  for (char ch : arg) {
+    if (ch == '\\') {
+      ++backslashes;
+      continue;
+    }
+    line.append(ch == '"' ? 2 * backslashes + 1 : backslashes, '\\');
+    backslashes = 0;
+    line.push_back(ch);
+  }
+  line.append(2 * backslashes, '\\');
+  line.push_back('"');
+}
+
+bool ToWin95Ansi(std::string const& utf8, std::string& ansi)
+{
+  if (std::all_of(utf8.begin(), utf8.end(),
+                  [](unsigned char ch) { return ch < 0x80; })) {
+    ansi = utf8;
+    return true;
+  }
+  std::wstring wide = cmsys::Encoding::ToWide(utf8);
+  if (wide.empty()) {
+    return false;
+  }
+  BOOL lossy = FALSE;
+  int size = WideCharToMultiByte(CP_ACP, 0, wide.data(),
+                                 static_cast<int>(wide.size()), nullptr, 0,
+                                 nullptr, nullptr);
+  if (!size) {
+    return false;
+  }
+  ansi.resize(size);
+  return WideCharToMultiByte(CP_ACP, 0, wide.data(),
+                             static_cast<int>(wide.size()), &ansi[0], size,
+                             nullptr, &lossy) && !lossy;
+}
+}
+#endif
+
 bool cmSystemTools::RunSingleCommand(std::vector<std::string> const& command,
                                      std::string* captureStdOut,
                                      std::string* captureStdErr, int* retVal,
@@ -858,6 +908,127 @@ bool cmSystemTools::RunSingleCommand(std::vector<std::string> const& command,
                                      cmDuration timeout, Encoding encoding,
                                      std::vector<std::string> env)
 {
+#ifdef CMake_USE_WIN95_PROCESS
+  if (command.empty()) {
+    return false;
+  }
+  std::string line;
+  for (auto const& arg : command) {
+    std::string ansi;
+    if (!ToWin95Ansi(arg, ansi)) {
+      return false;
+    }
+    if (!line.empty()) {
+      line.push_back(' ');
+    }
+    AppendWin95Argument(line, ansi);
+  }
+  std::string directory;
+  if (dir && !ToWin95Ansi(dir, directory)) {
+    return false;
+  }
+  std::string environment;
+  for (auto const& entry : env) {
+    std::string ansi;
+    if (!ToWin95Ansi(entry, ansi)) {
+      return false;
+    }
+    environment.append(ansi);
+    environment.push_back('\0');
+  }
+
+  bool passthrough = outputflag == OUTPUT_PASSTHROUGH;
+  bool merge = !passthrough &&
+    (outputflag == OUTPUT_MERGE ||
+     (captureStdOut && captureStdOut == captureStdErr));
+  struct Capture
+  {
+    std::string* Stdout;
+    std::string* Stderr;
+    cmProcessOutput Decoder;
+    bool Forward;
+  } capture{ passthrough ? nullptr : captureStdOut,
+             passthrough || merge ? nullptr : captureStdErr,
+             cmProcessOutput(encoding), outputflag != OUTPUT_NONE };
+  for (auto* stream : { capture.Stdout, capture.Stderr }) {
+    if (stream) {
+      stream->clear();
+    }
+  }
+  auto read = [](void* data, bool errorStream, char* bytes, DWORD count) {
+    auto& c = *static_cast<Capture*>(data);
+    std::replace(bytes, bytes + count, '\0', ' ');
+    if (auto* stream = errorStream ? c.Stderr : c.Stdout) {
+      stream->append(bytes, count);
+    }
+    if (c.Forward) {
+      std::string decoded;
+      c.Decoder.DecodeText(bytes, count, decoded, errorStream ? 2 : 1);
+      (errorStream ? cmSystemTools::Stderr : cmSystemTools::Stdout)(decoded);
+    }
+  };
+
+  double millis = timeout.count() * 1000.0;
+  DWORD wait = millis > 0
+    ? static_cast<DWORD>(std::min(millis, double(INFINITE - 1)))
+    : INFINITE;
+  auto standardHandle = [](FILE* file) {
+    auto handle = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(file)));
+    return handle == INVALID_HANDLE_VALUE ? nullptr : handle;
+  };
+  auto result = cmWin95Process::Run(
+    &line[0], dir ? directory.c_str() : nullptr,
+    environment.empty() ? nullptr : &environment[0], standardHandle(stdin),
+    passthrough ? standardHandle(stdout) : INVALID_HANDLE_VALUE,
+    passthrough ? standardHandle(stderr) : INVALID_HANDLE_VALUE, merge, wait,
+    read, &capture);
+
+  for (auto* stream : { capture.Stdout, capture.Stderr }) {
+    if (stream) {
+      capture.Decoder.DecodeText(*stream, *stream);
+    }
+  }
+  if (capture.Forward && !passthrough) {
+    std::string decoded;
+    capture.Decoder.DecodeText(std::string(), decoded, 1);
+    if (!decoded.empty()) {
+      cmSystemTools::Stdout(decoded);
+    }
+    if (!merge) {
+      capture.Decoder.DecodeText(std::string(), decoded, 2);
+      if (!decoded.empty()) {
+        cmSystemTools::Stderr(decoded);
+      }
+    }
+  }
+  std::string error;
+  if (result.TimedOut) {
+    error = "Process terminated due to timeout\n";
+  } else if (result.Error) {
+    SetLastError(result.Error);
+    error = GetLastSystemError();
+  } else {
+    cmUVProcessChain::Status status{};
+    status.Finished = true;
+    status.ExitStatus = result.ExitCode;
+    error = status.GetException().second;
+    if (error.empty()) {
+      if (retVal) {
+        *retVal = static_cast<int>(result.ExitCode);
+      }
+      return retVal || result.ExitCode == 0;
+    }
+  }
+  if (outputflag != OUTPUT_NONE) {
+    std::cerr << error << std::endl;
+  }
+  if (capture.Stderr) {
+    capture.Stderr->append(error);
+  } else if (capture.Stdout) {
+    capture.Stdout->append(error);
+  }
+  return false;
+#else
   cmUVProcessChainBuilder builder;
   builder.SetExternalStream(cmUVProcessChainBuilder::Stream_INPUT, stdin)
     .SetEnvironment(std::move(env))
@@ -1004,6 +1175,7 @@ bool cmSystemTools::RunSingleCommand(std::vector<std::string> const& command,
   }
 
   return result;
+#endif
 }
 
 bool cmSystemTools::RunSingleCommand(std::string const& command,
