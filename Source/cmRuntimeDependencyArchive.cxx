@@ -21,7 +21,7 @@
 #include "cmSystemTools.h"
 #include "cmTargetTypes.h"
 
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(CMAKE_WIN95)
 #  include "cmGlobalGenerator.h"
 #  ifndef CMAKE_BOOTSTRAP
 #    include "cmGlobalVisualStudioVersionedGenerator.h"
@@ -31,7 +31,7 @@
 #  include "cmVSSetupHelper.h"
 #endif
 
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(CMAKE_WIN95)
 static void AddVisualStudioPath(std::vector<std::string>& paths,
                                 std::string const& prefix,
                                 unsigned int version, cmGlobalGenerator* gg)
@@ -70,7 +70,9 @@ static void AddVisualStudioPath(std::vector<std::string>& paths,
     }
   }
 }
+#endif
 
+#ifdef _WIN32
 static void AddRegistryPath(std::vector<std::string>& paths,
                             std::string const& path, cmMakefile* mf)
 {
@@ -236,6 +238,7 @@ bool cmRuntimeDependencyArchive::GetGetRuntimeDependenciesCommand(
   // Now go searching for it
   std::vector<std::string> paths;
 #ifdef _WIN32
+#  ifndef CMAKE_WIN95
   cmGlobalGenerator* gg = this->GetMakefile()->GetGlobalGenerator();
 
   // Add newer Visual Studio paths
@@ -243,6 +246,7 @@ bool cmRuntimeDependencyArchive::GetGetRuntimeDependenciesCommand(
   AddVisualStudioPath(paths, "Visual Studio 17 ", 17, gg);
   AddVisualStudioPath(paths, "Visual Studio 16 ", 16, gg);
   AddVisualStudioPath(paths, "Visual Studio 15 ", 15, gg);
+#  endif
 
   // Add older Visual Studio paths
   AddRegistryPath(

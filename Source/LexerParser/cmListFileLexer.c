@@ -2807,7 +2807,7 @@ int cmListFileLexer_SetFileName(cmListFileLexer* lexer, const char* name,
   int result = 1;
   cmListFileLexerDestroy(lexer);
   if (name) {
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(CMAKE_WIN95)
     wchar_t* wname = cmsysEncoding_DupToWide(name);
     lexer->file = _wfopen(wname, L"rb");
     free(wname);

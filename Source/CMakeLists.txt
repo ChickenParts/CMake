@@ -1010,7 +1010,7 @@ if(APPLE)
     )
 endif()
 
-if(WIN32)
+if(WIN32 AND NOT CMake_WIN95_BOOTSTRAP)
   target_sources(
     CMakeLib
     PRIVATE
@@ -1081,6 +1081,12 @@ if(WIN32)
       target_sources(ManifestLib INTERFACE cmake.version.manifest.rc)
     endif()
   endif()
+endif()
+
+if(WIN32 AND CMake_WIN95_BOOTSTRAP)
+  target_sources(CMakeLib PRIVATE
+    cmGlobalMSYSMakefileGenerator.cxx
+    cmGlobalMinGWMakefileGenerator.cxx)
 endif()
 
 # Watcom support
@@ -1176,7 +1182,7 @@ if(APPLE)
   target_link_libraries(CMakeLib PUBLIC "-framework CoreServices")
 endif()
 
-if(WIN32 AND NOT UNIX)
+if(WIN32 AND NOT UNIX AND NOT CMake_WIN95_BOOTSTRAP)
   # We need the rpcrt4 library on Windows.
   # We need the crypt32 library on Windows for crypto/cert APIs.
   target_link_libraries(CMakeLib PUBLIC rpcrt4 crypt32)
@@ -1382,7 +1388,8 @@ if(CYGWIN)
   find_package(LibUUID)
 endif()
 
-if(WIN32 OR (CYGWIN AND TARGET LibUUID::LibUUID))
+if((WIN32 AND NOT CMake_WIN95_BOOTSTRAP) OR
+    (CYGWIN AND TARGET LibUUID::LibUUID))
   set(ENABLE_BUILD_WIX_GENERATOR 1)
   target_sources(
     CPackLib

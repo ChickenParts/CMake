@@ -185,7 +185,11 @@ string_to_number(const char *string, intmax_t *numberp)
 	if (string == NULL || *string == '\0')
 		return (ARCHIVE_WARN);
 	errno = 0;
+#ifdef CMAKE_WIN95
+	*numberp = strtoll(string, &end, 10);
+#else
 	*numberp = strtoimax(string, &end, 10);
+#endif
 	if (end == string || *end != '\0' || errno == ERANGE) {
 		*numberp = 0;
 		return (ARCHIVE_WARN);
@@ -204,7 +208,11 @@ string_to_size(const char *string, size_t *numberp)
 	if (string == NULL || *string == '\0' || *string == '-')
 		return (ARCHIVE_WARN);
 	errno = 0;
+#ifdef CMAKE_WIN95
+	number = strtoull(string, &end, 10);
+#else
 	number = strtoumax(string, &end, 10);
+#endif
 	if (end > string) {
 		if (*end == 'K' || *end == 'k') {
 			shift = 10;

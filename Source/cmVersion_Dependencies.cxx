@@ -12,7 +12,9 @@
 #  ifndef CMake_NO_CURL
 #    include <cm3p/curl/curl.h>
 #  endif
-#  include <cm3p/expat.h>
+#  ifndef CMAKE_WIN95
+#    include <cm3p/expat.h>
+#  endif
 #  include <cm3p/json/version.h>
 #  include <cm3p/kwiml/version.h>
 
@@ -163,6 +165,7 @@ cmVersion::CollectDependencyInfo()
 
 #  endif
 
+#  ifndef CMAKE_WIN95
   // EXPAT
   {
     DependencyInfo info;
@@ -178,6 +181,7 @@ cmVersion::CollectDependencyInfo()
 #  endif
     deps.emplace_back(std::move(info));
   }
+#  endif
 
   // FORM
   {

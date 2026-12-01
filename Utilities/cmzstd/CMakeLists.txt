@@ -53,7 +53,7 @@ target_compile_definitions(cmzstd PRIVATE
   ZSTD_DISABLE_ASM=1
   )
 
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "AIX")
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "AIX" AND NOT CMake_WIN95_BOOTSTRAP)
   target_compile_definitions(cmzstd PRIVATE
     # Enable threaded compression.
     ZSTD_MULTITHREAD

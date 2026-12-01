@@ -63,6 +63,12 @@ if(NOT CMake_TEST_EXTERNAL_CMAKE)
 
   include(CMakeDependentOption)
   option(CMake_ENABLE_CURL "Enable CMake downloads, uploads, and the CTest executable" ON)
+  if(WIN32)
+    option(CMake_WIN95_BOOTSTRAP "Build CMake for a Windows 95 host" OFF)
+    if(CMake_WIN95_BOOTSTRAP)
+      add_compile_definitions(CMAKE_WIN95)
+    endif()
+  endif()
 
   # Allow the user to enable/disable all system utility library options by
   # defining CMAKE_USE_SYSTEM_LIBRARIES or CMAKE_USE_SYSTEM_LIBRARY_${util}.

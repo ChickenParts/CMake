@@ -19,7 +19,8 @@
 
 #include <cm/optional>
 #include <cm/string_view>
-#if defined(_WIN32) && !defined(__CYGWIN__) && !defined(CMAKE_BOOT_MINGW)
+#if defined(_WIN32) && !defined(__CYGWIN__) && !defined(CMAKE_BOOT_MINGW) &&  \
+  !defined(CMAKE_WIN95)
 #  include <cm/iterator>
 #endif
 
@@ -103,7 +104,7 @@
 
 // include the generator
 #if defined(_WIN32) && !defined(__CYGWIN__)
-#  if !defined(CMAKE_BOOT_MINGW)
+#  if !defined(CMAKE_BOOT_MINGW) && !defined(CMAKE_WIN95)
 #    include <cmext/memory>
 
 #    include "cmGlobalBorlandMakefileGenerator.h"
@@ -2992,7 +2993,7 @@ std::unique_ptr<cmGlobalGenerator> cmake::EvaluateDefaultGlobalGenerator()
       return gen;
     }
   }
-#if defined(_WIN32) && !defined(__CYGWIN__) && !defined(CMAKE_BOOT_MINGW)
+#if defined(CMAKE_HAVE_VS_GENERATORS)
   std::string found;
   // Try to find the newest VS installed on the computer and
   // use that as a default if -G is not specified
@@ -3010,7 +3011,7 @@ std::unique_ptr<cmGlobalGenerator> cmake::EvaluateDefaultGlobalGenerator()
     gen = std::make_unique<cmGlobalNMakeMakefileGenerator>(this);
   }
   return std::unique_ptr<cmGlobalGenerator>(std::move(gen));
-#elif defined(CMAKE_BOOTSTRAP_NINJA)
+#elif defined(CMAKE_BOOTSTRAP_NINJA) || defined(CMAKE_WIN95)
   return std::unique_ptr<cmGlobalGenerator>(
     std::make_unique<cmGlobalNinjaGenerator>(this));
 #else
@@ -3022,7 +3023,7 @@ std::unique_ptr<cmGlobalGenerator> cmake::EvaluateDefaultGlobalGenerator()
 void cmake::CreateDefaultGlobalGenerator()
 {
   auto gen = this->EvaluateDefaultGlobalGenerator();
-#if defined(_WIN32) && !defined(__CYGWIN__) && !defined(CMAKE_BOOT_MINGW)
+#if defined(CMAKE_HAVE_VS_GENERATORS)
   // This print could be unified for all platforms
   std::cout << "-- Building for: " << gen->GetName() << '\n';
 #endif
@@ -3523,7 +3524,7 @@ void cmake::AddProjectCommands() const
 void cmake::AddDefaultGenerators()
 {
 #if defined(_WIN32) && !defined(__CYGWIN__)
-#  if !defined(CMAKE_BOOT_MINGW)
+#  if defined(CMAKE_HAVE_VS_GENERATORS)
   this->Generators.push_back(
     cmGlobalVisualStudioVersionedGenerator::NewFactory18());
   this->Generators.push_back(

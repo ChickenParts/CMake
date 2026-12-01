@@ -4069,8 +4069,14 @@ write_information_block(struct archive_write *a)
 #elif defined(HAVE_CTIME_R)
 	ctime_r(&(iso9660->birth_time), buf);
 #else
-	strncpy(buf, ctime(&(iso9660->birth_time)), sizeof(buf)-1);
-	buf[sizeof(buf)-1] = '\0';
+	{
+		const char *stamp = ctime(&(iso9660->birth_time));
+		buf[0] = '\0';
+		if (stamp != NULL) {
+			strncpy(buf, stamp, sizeof(buf)-1);
+			buf[sizeof(buf)-1] = '\0';
+		}
+	}
 #endif
 	archive_string_sprintf(&info,
 	    "INFO %s%s", buf, archive_version_string());

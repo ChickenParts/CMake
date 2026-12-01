@@ -184,6 +184,7 @@ int uv_async_ptr::init(uv_loop_t& loop, uv_async_cb async_cb, void* data)
 }
 #endif
 
+#ifndef UV_WIN95
 template <>
 struct uv_handle_deleter<uv_signal_t>
 {
@@ -214,6 +215,7 @@ void uv_signal_ptr::stop()
     uv_signal_stop(*this);
   }
 }
+#endif
 
 int uv_pipe_ptr::init(uv_loop_t& loop, int ipc, void* data)
 {
@@ -255,7 +257,7 @@ void uv_timer_ptr::stop()
   uv_timer_stop(*this);
 }
 
-#ifndef CMAKE_BOOTSTRAP
+#if !defined(CMAKE_BOOTSTRAP) && !defined(UV_WIN95)
 uv_tty_ptr::operator uv_stream_t*() const
 {
   return reinterpret_cast<uv_stream_t*>(this->handle.get());
@@ -294,7 +296,9 @@ template class uv_handle_ptr_base_<uv_handle_t>;
 
 UV_HANDLE_PTR_INSTANTIATE_EXPLICIT(idle)
 
+#ifndef UV_WIN95
 UV_HANDLE_PTR_INSTANTIATE_EXPLICIT(signal)
+#endif
 
 UV_HANDLE_PTR_INSTANTIATE_EXPLICIT(pipe)
 
@@ -307,9 +311,12 @@ UV_HANDLE_PTR_INSTANTIATE_EXPLICIT(timer)
 #ifndef CMAKE_BOOTSTRAP
 UV_HANDLE_PTR_INSTANTIATE_EXPLICIT(async)
 
+#  ifndef UV_WIN95
 UV_HANDLE_PTR_INSTANTIATE_EXPLICIT(tty)
+#  endif
 #endif
 
+#ifndef UV_WIN95
 namespace {
 struct write_req : public uv_write_t
 {
@@ -343,4 +350,5 @@ int uv_write(uv_stream_t* handle, uv_buf_t const bufs[], unsigned int nbufs,
   }
   return status;
 }
+#endif
 }

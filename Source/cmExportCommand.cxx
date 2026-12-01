@@ -669,19 +669,41 @@ static void StorePackageRegistry(cmMakefile& mf, std::string const& package,
   std::string key =
     cmStrCat("Software\\Kitware\\CMake\\Packages\\"_s, package);
   HKEY hKey;
+#  ifdef CMAKE_WIN95
+  std::string ansiKey;
+  std::string ansiHash;
+  std::string ansiContent;
+  if (!cmsys::Encoding::Win95ToAnsi(key, ansiKey) ||
+      !cmsys::Encoding::Win95ToAnsi(hash, ansiHash) ||
+      !cmsys::Encoding::Win95ToAnsi(content, ansiContent)) {
+    ReportRegistryError(mf, "Cannot encode registry entry", key,
+                        ERROR_NO_UNICODE_TRANSLATION);
+    return;
+  }
+  LONG err = RegCreateKeyExA(HKEY_CURRENT_USER, ansiKey.c_str(), 0, nullptr,
+                             REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, nullptr,
+                             &hKey, nullptr);
+#  else
   LONG err =
     RegCreateKeyExW(HKEY_CURRENT_USER, cmsys::Encoding::ToWide(key).c_str(), 0,
                     0, REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, 0, &hKey, 0);
+#  endif
   if (err != ERROR_SUCCESS) {
     ReportRegistryError(mf, "Cannot create/open registry key", key, err);
     return;
   }
 
+#  ifdef CMAKE_WIN95
+  err = RegSetValueExA(hKey, ansiHash.c_str(), 0, REG_SZ,
+                       reinterpret_cast<BYTE const*>(ansiContent.c_str()),
+                       static_cast<DWORD>(ansiContent.size() + 1));
+#  else
   std::wstring wcontent = cmsys::Encoding::ToWide(content);
   err =
     RegSetValueExW(hKey, cmsys::Encoding::ToWide(hash).c_str(), 0, REG_SZ,
                    (BYTE const*)wcontent.c_str(),
                    static_cast<DWORD>(wcontent.size() + 1) * sizeof(wchar_t));
+#  endif
   RegCloseKey(hKey);
   if (err != ERROR_SUCCESS) {
     ReportRegistryError(

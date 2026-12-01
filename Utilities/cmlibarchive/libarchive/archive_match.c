@@ -1170,13 +1170,19 @@ static int
 set_timefilter_find_data(struct archive_match *a, int timetype,
     const FILETIME* ftLastWriteTime, const FILETIME* ftCreationTime)
 {
-	time_t ctime_sec, mtime_sec;
+	int64_t ctime_sec, mtime_sec;
 	uint32_t ctime_ns, mtime_ns;
 
 	__archive_ntfs_to_unix(__archive_FILETIME_to_ntfs(ftLastWriteTime), &mtime_sec, &mtime_ns);
 	__archive_ntfs_to_unix(__archive_FILETIME_to_ntfs(ftCreationTime), &ctime_sec, &ctime_ns);
+	if ((int64_t)(time_t)mtime_sec != mtime_sec ||
+	    (int64_t)(time_t)ctime_sec != ctime_sec) {
+		archive_set_error(&(a->archive), EOVERFLOW,
+		    "File timestamp does not fit in time_t");
+		return (ARCHIVE_FAILED);
+	}
 	return set_timefilter(a, timetype,
-			mtime_sec, mtime_ns, ctime_sec, ctime_ns);
+			(time_t)mtime_sec, mtime_ns, (time_t)ctime_sec, ctime_ns);
 }
 
 static int

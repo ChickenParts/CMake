@@ -723,6 +723,7 @@ start_next_async_read(struct archive_read_disk *a, struct tree *t)
 {
 	struct la_overlapped *olp;
 	DWORD buffbytes, rbytes;
+	BOOL read_ok;
 
 	if (t->ol_remaining_bytes == 0)
 		return (ARCHIVE_EOF);
@@ -744,6 +745,7 @@ start_next_async_read(struct archive_read_disk *a, struct tree *t)
 		olp->buff = p;
 		olp->buff_size = s;
 		olp->_a = &a->archive;
+#ifndef CMAKE_WIN95
 		olp->ol.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
 		if (olp->ol.hEvent == NULL) {
 			la_dosmaperr(GetLastError());
@@ -752,8 +754,10 @@ start_next_async_read(struct archive_read_disk *a, struct tree *t)
 			a->archive.state = ARCHIVE_STATE_FATAL;
 			return (ARCHIVE_FATAL);
 		}
-	} else
+#endif
+	} else if (olp->ol.hEvent != NULL) {
 		ResetEvent(olp->ol.hEvent);
+	}
 
 	buffbytes = (DWORD)olp->buff_size;
 	if (buffbytes > t->current_sparse->length)
@@ -783,7 +787,14 @@ start_next_async_read(struct archive_read_disk *a, struct tree *t)
 	if (t->current_sparse->length == 0 && t->ol_remaining_bytes > 0)
 		t->current_sparse++;
 
-	if (!ReadFile(t->entry_fh, olp->buff, buffbytes, &rbytes, &(olp->ol))) {
+#ifdef CMAKE_WIN95
+	read_ok = __la_win95_seek_absolute(t->entry_fh, olp->offset) &&
+	    ReadFile(t->entry_fh, olp->buff, buffbytes, &rbytes, NULL);
+#else
+	read_ok = ReadFile(t->entry_fh, olp->buff, buffbytes, &rbytes,
+	    &(olp->ol));
+#endif
+	if (!read_ok) {
 		DWORD lasterr;
 
 		lasterr = GetLastError();
@@ -792,7 +803,11 @@ start_next_async_read(struct archive_read_disk *a, struct tree *t)
 			    "Reading file truncated");
 			a->archive.state = ARCHIVE_STATE_FATAL;
 			return (ARCHIVE_FATAL);
+#ifdef CMAKE_WIN95
+		} else {
+#else
 		} else if (lasterr != ERROR_IO_PENDING) {
+#endif
 			if (lasterr == ERROR_NO_DATA)
 				errno = EAGAIN;
 			else if (lasterr == ERROR_ACCESS_DENIED)
@@ -814,7 +829,9 @@ static void
 cancel_async(struct tree *t)
 {
 	if (t->ol_num_doing != t->ol_num_done) {
+#ifndef CMAKE_WIN95
 		CancelIo(t->entry_fh);
+#endif
 		t->ol_num_doing = t->ol_num_done = 0;
 	}
 }
@@ -855,6 +872,9 @@ _archive_read_data_block(struct archive *_a, const void **buff,
 
 	olp = &(t->ol[t->ol_idx_done]);
 	t->ol_idx_done = (t->ol_idx_done + 1) % MAX_OVERLAPPED;
+#ifdef CMAKE_WIN95
+	bytes_transferred = (DWORD)olp->bytes_transferred;
+#else
 	if (olp->bytes_transferred)
 		bytes_transferred = (DWORD)olp->bytes_transferred;
 	else if (!GetOverlappedResult(t->entry_fh, &(olp->ol),
@@ -866,6 +886,7 @@ _archive_read_data_block(struct archive *_a, const void **buff,
 		r = ARCHIVE_FATAL;
 		goto abort_read_data;
 	}
+#endif
 	t->ol_num_done++;
 
 	if (bytes_transferred == 0 ||
@@ -1119,6 +1140,16 @@ next_entry(struct archive_read_disk *a, struct tree *t,
 	r = ARCHIVE_OK;
 	if (archive_entry_filetype(entry) == AE_IFREG &&
 	    archive_entry_size(entry) > 0) {
+#ifdef CMAKE_WIN95
+		char path[MAX_PATH];
+		if (__la_win95_narrow_path(tree_current_access_path(t), path)) {
+			t->entry_fh = CreateFileA(path, GENERIC_READ,
+			    FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+			    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+		} else {
+			t->entry_fh = INVALID_HANDLE_VALUE;
+		}
+#else
 		DWORD flags = FILE_FLAG_BACKUP_SEMANTICS;
 #if _WIN32_WINNT >= 0x0602 /* _WIN32_WINNT_WIN8 */
 		CREATEFILE2_EXTENDED_PARAMETERS createExParams;
@@ -1142,6 +1173,7 @@ next_entry(struct archive_read_disk *a, struct tree *t,
 		    GENERIC_READ,
 		    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
 		    NULL, OPEN_EXISTING, flags, NULL);
+#endif
 #endif
 		if (t->entry_fh == INVALID_HANDLE_VALUE) {
 			la_dosmaperr(GetLastError());
@@ -1568,6 +1600,64 @@ safe_path_for_statfs(struct tree *t)
 	return (p);
 }
 
+#ifdef CMAKE_WIN95
+static char *
+win95_next_separator(char *path)
+{
+	for (; *path != '\0'; ++path) {
+		if (IsDBCSLeadByteEx(CP_ACP, (BYTE)*path) && path[1] != '\0')
+			++path;
+		else if (*path == '\\')
+			return path;
+	}
+	return NULL;
+}
+
+static BOOL
+win95_volume_root(const wchar_t *path, char root[MAX_PATH])
+{
+	char ansi[MAX_PATH];
+	char *server_end, *share_end;
+	DWORD length;
+
+	if (!__la_win95_narrow_path(path, ansi))
+		return FALSE;
+	length = GetFullPathNameA(ansi, MAX_PATH, root, NULL);
+	if (length == 0)
+		return FALSE;
+	if (length >= MAX_PATH) {
+		SetLastError(ERROR_FILENAME_EXCED_RANGE);
+		return FALSE;
+	}
+	if (root[1] == ':' && root[2] == '\\') {
+		root[3] = '\0';
+		return TRUE;
+	}
+	if (root[0] == '\\' && root[1] == '\\') {
+		server_end = win95_next_separator(root + 2);
+		if (server_end != NULL && server_end > root + 2 &&
+		    server_end[1] != '\0') {
+			share_end = win95_next_separator(server_end + 1);
+			if (share_end != server_end + 1) {
+				if (share_end != NULL) {
+					share_end[1] = '\0';
+					return TRUE;
+				}
+				if (length + 1 < MAX_PATH) {
+					root[length] = '\\';
+					root[length + 1] = '\0';
+					return TRUE;
+				}
+				SetLastError(ERROR_FILENAME_EXCED_RANGE);
+				return FALSE;
+			}
+		}
+	}
+	SetLastError(ERROR_INVALID_NAME);
+	return FALSE;
+}
+#endif
+
 /*
  * Get conditions of synthetic and remote on Windows
  */
@@ -1575,21 +1665,38 @@ static int
 setup_current_filesystem(struct archive_read_disk *a)
 {
 	struct tree *t = a->tree;
+#ifdef CMAKE_WIN95
+	char vol[MAX_PATH];
+#else
 	wchar_t vol[256];
+#endif
 	wchar_t *path;
 
 	t->current_filesystem->synthetic = -1;/* Not supported */
 	path = safe_path_for_statfs(t);
+#ifdef CMAKE_WIN95
+	if (!win95_volume_root(path, vol)) {
+#else
 	if (!GetVolumePathNameW(path, vol, sizeof(vol)/sizeof(vol[0]))) {
+#endif
+		DWORD error = GetLastError();
 		free(path);
 		t->current_filesystem->remote = -1;
 		t->current_filesystem->bytesPerSector = 0;
 		archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
-                        "GetVolumePathName failed: %d", (int)GetLastError());
+#ifdef CMAKE_WIN95
+		    "Could not determine volume root: %d", (int)error);
+#else
+		    "GetVolumePathName failed: %d", (int)error);
+#endif
 		return (ARCHIVE_FAILED);
 	}
 	free(path);
+#ifdef CMAKE_WIN95
+	switch (GetDriveTypeA(vol)) {
+#else
 	switch (GetDriveTypeW(vol)) {
+#endif
 	case DRIVE_UNKNOWN:
 	case DRIVE_NO_ROOT_DIR:
 		t->current_filesystem->remote = -1;
@@ -1602,7 +1709,11 @@ setup_current_filesystem(struct archive_read_disk *a)
 		break;
 	}
 
+#ifdef CMAKE_WIN95
+	if (!GetDiskFreeSpaceA(vol, NULL,
+#else
 	if (!GetDiskFreeSpaceW(vol, NULL,
+#endif
 	    &(t->current_filesystem->bytesPerSector), NULL, NULL)) {
 		t->current_filesystem->bytesPerSector = 0;
 		archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
@@ -1826,6 +1937,10 @@ tree_reopen(struct tree *t, const wchar_t *path, int restore_time)
 	tree_push(t, base, t->full_path.s, 0, 0, 0, NULL);
 	archive_wstring_free(&ws);
 	t->stack->flags = needsFirstVisit;
+#ifdef CMAKE_WIN95
+	t->async_io = 0;
+	t->direct_io = 0;
+#else
 	/*
 	 * Debug flag for Direct IO(No buffering) or Async IO.
 	 * Those dependent on environment variable switches
@@ -1852,6 +1967,7 @@ tree_reopen(struct tree *t, const wchar_t *path, int restore_time)
 		} else
 			t->async_io = ASYNC_IO;
 	}
+#endif
 	return (t);
 failed:
 	archive_wstring_free(&ws);
@@ -2303,7 +2419,8 @@ tree_free(struct tree *t)
 	for (i = 0; i < MAX_OVERLAPPED; i++) {
 		if (t->ol[i].buff)
 			VirtualFree(t->ol[i].buff, 0, MEM_RELEASE);
-		CloseHandle(t->ol[i].ol.hEvent);
+		if (t->ol[i].ol.hEvent != NULL)
+			CloseHandle(t->ol[i].ol.hEvent);
 	}
 	free(t);
 }

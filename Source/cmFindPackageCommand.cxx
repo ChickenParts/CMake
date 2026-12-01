@@ -2792,6 +2792,9 @@ void cmFindPackageCommand::LoadPackageRegistryWinSystem()
 {
   cmSearchPath& paths = this->LabeledPaths[PathLabel::SystemRegistry];
 
+#  ifdef CMAKE_WIN95
+  this->LoadPackageRegistryWin(false, 0, paths);
+#  else
   // HKEY_LOCAL_MACHINE\\SOFTWARE has separate 32-bit and 64-bit views.
   // Prefer the target platform view first.
   if (this->Makefile->PlatformIs64Bit()) {
@@ -2801,12 +2804,64 @@ void cmFindPackageCommand::LoadPackageRegistryWinSystem()
     this->LoadPackageRegistryWin(false, KEY_WOW64_32KEY, paths);
     this->LoadPackageRegistryWin(false, KEY_WOW64_64KEY, paths);
   }
+#  endif
 }
 
 void cmFindPackageCommand::LoadPackageRegistryWin(bool const user,
                                                   unsigned int const view,
                                                   cmSearchPath& outPaths)
 {
+#  ifdef CMAKE_WIN95
+  static_cast<void>(view);
+  std::string name;
+  if (!cmsys::Encoding::Win95ToAnsi(this->Name, name)) {
+    return;
+  }
+  std::string key = "Software\\Kitware\\CMake\\Packages\\" + name;
+  std::set<std::string> bad;
+  HKEY hKey;
+  if (RegOpenKeyExA(user ? HKEY_CURRENT_USER : HKEY_LOCAL_MACHINE, key.c_str(),
+                    0, KEY_QUERY_VALUE, &hKey) == ERROR_SUCCESS) {
+    for (DWORD index = 0;; ++index) {
+      char valueName[16384];
+      DWORD nameSize = sizeof(valueName), type = REG_NONE;
+      std::vector<char> data(512);
+      DWORD size = static_cast<DWORD>(data.size());
+      LONG status =
+        RegEnumValueA(hKey, index, valueName, &nameSize, nullptr, &type,
+                      reinterpret_cast<BYTE*>(data.data()), &size);
+      if (status == ERROR_MORE_DATA && size > data.size()) {
+        data.resize(size);
+        nameSize = sizeof(valueName);
+        status =
+          RegEnumValueA(hKey, index, valueName, &nameSize, nullptr, &type,
+                        reinterpret_cast<BYTE*>(data.data()), &size);
+      }
+      if (status != ERROR_SUCCESS) {
+        break;
+      }
+      if (type == REG_SZ && size && size <= data.size() &&
+          data[size - 1] == '\0' &&
+          memchr(data.data(), '\0', size - 1) == nullptr) {
+        std::string utf8;
+        if (cmsys::Encoding::Win95ToUtf8(std::string(data.data(), size - 1),
+                                         utf8) &&
+            !this->CheckPackageRegistryEntry(utf8, outPaths)) {
+          bad.emplace(valueName, nameSize);
+        }
+      }
+    }
+    RegCloseKey(hKey);
+  }
+  if (user && !bad.empty() &&
+      RegOpenKeyExA(HKEY_CURRENT_USER, key.c_str(), 0, KEY_SET_VALUE, &hKey) ==
+        ERROR_SUCCESS) {
+    for (auto const& v : bad) {
+      RegDeleteValueA(hKey, v.c_str());
+    }
+    RegCloseKey(hKey);
+  }
+#  else
   std::wstring key = L"Software\\Kitware\\CMake\\Packages\\";
   key += cmsys::Encoding::ToWide(this->Name);
   std::set<std::wstring> bad;
@@ -2855,6 +2910,7 @@ void cmFindPackageCommand::LoadPackageRegistryWin(bool const user,
     }
     RegCloseKey(hKey);
   }
+#  endif
 }
 
 #else

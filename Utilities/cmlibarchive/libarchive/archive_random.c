@@ -57,7 +57,9 @@ static void la_arc4random_buf(void *, size_t);
 #include "archive.h"
 #include "archive_random_private.h"
 
-#if defined(_WIN32) && !defined(__CYGWIN__)
+#if defined(CMAKE_WIN95)
+#include <errno.h>
+#elif defined(_WIN32) && !defined(__CYGWIN__)
 #include <bcrypt.h>
 
 /* Common in other bcrypt implementations, but missing from VS2008. */
@@ -78,7 +80,13 @@ static void la_arc4random_buf(void *, size_t);
 int
 archive_random(void *buf, size_t nbytes)
 {
-#if defined(_WIN32) && !defined(__CYGWIN__)
+#if defined(CMAKE_WIN95)
+	/* Archive encryption requires entropy the bootstrap cannot supply. */
+	(void)buf;
+	(void)nbytes;
+	errno = ENOSYS;
+	return ARCHIVE_FAILED;
+#elif defined(_WIN32) && !defined(__CYGWIN__)
 	NTSTATUS status;
 	BCRYPT_ALG_HANDLE hAlg;
 

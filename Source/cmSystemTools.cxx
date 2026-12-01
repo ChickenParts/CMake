@@ -1227,6 +1227,7 @@ WindowsFileRetryInit InitWindowsDirectoryRetry()
   return dirInit;
 }
 
+#  ifndef CMAKE_WIN95
 cmSystemTools::WindowsFileRetry GetWindowsRetry(std::wstring const& path)
 {
   // If we are performing a directory operation, then try and get the
@@ -1237,6 +1238,7 @@ cmSystemTools::WindowsFileRetry GetWindowsRetry(std::wstring const& path)
   }
   return cmSystemTools::GetWindowsFileRetry();
 }
+#  endif
 
 } // end of anonymous namespace
 
@@ -1457,6 +1459,9 @@ std::string cmSystemTools::GetRealPath(std::string const& path,
 #if defined(_WIN32)
 #  include <random>
 
+#  ifdef CMAKE_WIN95
+#    include <direct.h>
+#  endif
 #  include <wctype.h>
 #  ifdef _MSC_VER
 using mode_t = cmSystemTools::SystemTools::mode_t;
@@ -1468,7 +1473,13 @@ using mode_t = cmSystemTools::SystemTools::mode_t;
 inline int Mkdir(char const* dir, mode_t const* mode)
 {
 #if defined(_WIN32)
+#  ifdef CMAKE_WIN95
+  std::string ansi;
+  int ret =
+    cmsys::Encoding::Win95ToAnsi(dir, ansi) ? _mkdir(ansi.c_str()) : -1;
+#  else
   int ret = _wmkdir(cmSystemTools::ConvertToWindowsExtendedPath(dir).c_str());
+#  endif
   if (ret == 0 && mode)
     cmSystemTools::SystemTools::SetPermissions(dir, *mode);
   return ret;
@@ -1537,8 +1548,13 @@ cmsys::Status cmSystemTools::MakeTempDirectory(char* path, mode_t const* mode)
   int const nchars = 36;
   char const chars[nchars + 1] = "abcdefghijklmnopqrstuvwxyz0123456789";
 
+#  ifdef CMAKE_WIN95
+  // The suffix avoids collisions. Mkdir exclusively claims the directory.
+  std::mt19937 rg{ cmSystemTools::RandomSeed() };
+#  else
   std::random_device rd;
   std::mt19937 rg{ rd() };
+#  endif
   std::uniform_int_distribution<int> dist{ 0, nchars - 1 };
 
   for (auto tries = 100; tries; --tries) {
@@ -1564,7 +1580,7 @@ cmsys::Status cmSystemTools::MakeTempDirectory(char* path, mode_t const* mode)
 #endif
 }
 
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(CMAKE_WIN95)
 namespace {
 bool cmMoveFile(std::wstring const& oldname, std::wstring const& newname,
                 cmSystemTools::Replace replace)
@@ -1679,7 +1695,71 @@ cmSystemTools::RenameResult cmSystemTools::RenameFile(
   std::string const& oldname, std::string const& newname, Replace replace,
   std::string* err)
 {
-#ifdef _WIN32
+#if defined(_WIN32) && defined(CMAKE_WIN95)
+  std::string from;
+  std::string to;
+  auto fail = [err](DWORD error) {
+    if (err) {
+      *err = cmsys::Status::Windows(error).GetString();
+    }
+    SetLastError(error);
+    return RenameResult::Failure;
+  };
+  if (!cmsys::Encoding::Win95ToAnsi(oldname, from) ||
+      !cmsys::Encoding::Win95ToAnsi(newname, to)) {
+    return fail(ERROR_INVALID_NAME);
+  }
+  if (MoveFileA(from.c_str(), to.c_str())) {
+    return RenameResult::Success;
+  }
+  DWORD error = GetLastError();
+  if (error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS) {
+    return fail(error);
+  }
+  if (replace == Replace::No) {
+    return RenameResult::NoReplace;
+  }
+  DWORD attributes = GetFileAttributesA(to.c_str());
+  if (attributes == INVALID_FILE_ATTRIBUTES) {
+    return fail(GetLastError());
+  }
+  if (attributes & FILE_ATTRIBUTE_DIRECTORY) {
+    return fail(ERROR_ACCESS_DENIED);
+  }
+
+  // Save the old file before replacing it. Chicago's MoveFileExA deletes
+  // the destination first, which would lose it if the second move failed.
+  std::string directory = cmSystemTools::GetFilenamePath(newname);
+  std::string ansiDirectory;
+  if (!cmsys::Encoding::Win95ToAnsi(directory.empty() ? "." : directory,
+                                    ansiDirectory)) {
+    return fail(ERROR_INVALID_NAME);
+  }
+  char backup[MAX_PATH];
+  if (!GetTempFileNameA(ansiDirectory.c_str(), "cm", 0, backup) ||
+      !DeleteFileA(backup) || !MoveFileA(to.c_str(), backup)) {
+    return fail(GetLastError());
+  }
+  if (MoveFileA(from.c_str(), to.c_str())) {
+    if (attributes & FILE_ATTRIBUTE_READONLY) {
+      SetFileAttributesA(backup, attributes & ~FILE_ATTRIBUTE_READONLY);
+    }
+    DeleteFileA(backup);
+    return RenameResult::Success;
+  }
+  error = GetLastError();
+  if (MoveFileA(backup, to.c_str())) {
+    return fail(error);
+  }
+  fail(error);
+  if (err) {
+    std::string saved;
+    if (cmsys::Encoding::Win95ToUtf8(backup, saved)) {
+      *err += cmStrCat(". The previous file is saved at ", saved);
+    }
+  }
+  return RenameResult::Failure;
+#elif defined(_WIN32)
 #  ifndef INVALID_FILE_ATTRIBUTES
 #    define INVALID_FILE_ATTRIBUTES ((DWORD) - 1)
 #  endif
@@ -3174,7 +3254,7 @@ cmSystemTools::WaitForLineResult cmSystemTools::WaitForLine(
   }
 }
 
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(CMAKE_WIN95)
 #  ifndef CRYPT_SILENT
 #    define CRYPT_SILENT 0x40 /* Not defined by VS 6 version of header.  */
 #  endif
@@ -3182,13 +3262,8 @@ static int WinCryptRandom(void* data, size_t size)
 {
   int result = 0;
   HCRYPTPROV hProvider = 0;
-#  ifdef CMAKE_WIN95
-  if (CryptAcquireContextA(&hProvider, nullptr, nullptr, PROV_RSA_FULL,
-                           CRYPT_VERIFYCONTEXT)) {
-#  else
   if (CryptAcquireContextW(&hProvider, 0, 0, PROV_RSA_FULL,
                            CRYPT_VERIFYCONTEXT | CRYPT_SILENT)) {
-#  endif
     result = CryptGenRandom(hProvider, (DWORD)size, (BYTE*)data) ? 1 : 0;
     CryptReleaseContext(hProvider, 0);
   }
@@ -3199,12 +3274,14 @@ static int WinCryptRandom(void* data, size_t size)
 unsigned int cmSystemTools::RandomSeed()
 {
 #if defined(_WIN32) && !defined(__CYGWIN__)
+#  ifndef CMAKE_WIN95
   unsigned int seed = 0;
 
   // Try using a real random source.
   if (WinCryptRandom(&seed, sizeof(seed))) {
     return seed;
   }
+#  endif
 
   // Fall back to the time and pid.
   FILETIME ft;
@@ -3388,7 +3465,12 @@ bool FindCMakeResourcesInInstallTree(std::string const& exe_dir)
   // - "<prefix><CMAKE_BIN_DIR>/cmake"
   // - "<prefix><CMAKE_DATA_DIR>"
   // - "<prefix><CMAKE_DOC_DIR>"
+#  ifdef CMAKE_WIN95
+  // Win95 can report the DOS spelling of the executable's directory.
+  if (cmHasLiteralSuffix(cmSystemTools::LowerCase(exe_dir), CMAKE_BIN_DIR)) {
+#  else
   if (cmHasLiteralSuffix(exe_dir, CMAKE_BIN_DIR)) {
+#  endif
     std::string const prefix =
       exe_dir.substr(0, exe_dir.size() - cmStrLen(CMAKE_BIN_DIR));
     // Set cmSystemToolsCMakeRoot set to the location expected in an

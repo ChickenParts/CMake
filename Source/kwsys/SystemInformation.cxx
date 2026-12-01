@@ -8,7 +8,9 @@
 #  if !defined(_WIN32_WINNT) && !(defined(_MSC_VER) && _MSC_VER < 1300)
 #    define _WIN32_WINNT 0x0501
 #  endif
-#  include <winsock.h> // WSADATA, include before sys/types.h
+#  ifndef CMAKE_WIN95
+#    include <winsock.h> // WSADATA, include before sys/types.h
+#  endif
 #endif
 
 #if (defined(__GNUC__) || defined(__PGI)) && !defined(_GNU_SOURCE)
@@ -71,8 +73,10 @@
 #  if !defined(siginfo_t)
 using siginfo_t = int;
 #  endif
-#  include <powerbase.h>
-#  include <winternl.h> // NTSTATUS
+#  ifndef CMAKE_WIN95
+#    include <powerbase.h>
+#    include <winternl.h> // NTSTATUS
+#  endif
 #else
 #  include <cerrno> // extern int errno;
 #  include <csignal>
@@ -1672,8 +1676,16 @@ public:
   explicit WindowsRegistryKey(wchar_t const* path, REGSAM view = 0)
   {
     HKEY key = nullptr;
+#  ifdef CMAKE_WIN95
+    static_cast<void>(view);
+    std::string ansi;
+    if (ToAnsi(path, ansi) &&
+        RegOpenKeyExA(HKEY_LOCAL_MACHINE, ansi.c_str(), 0, KEY_QUERY_VALUE,
+                      &key) == ERROR_SUCCESS) {
+#  else
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_QUERY_VALUE | view,
                       &key) == ERROR_SUCCESS) {
+#  endif
       this->Key = key;
     }
   }
@@ -1697,6 +1709,24 @@ public:
   {
     DWORD type = 0;
     DWORD size = 0;
+#  ifdef CMAKE_WIN95
+    std::string ansi;
+    if (!this->Key || !ToAnsi(value, ansi) ||
+        RegQueryValueExA(this->Key, ansi.c_str(), nullptr, &type, nullptr,
+                         &size) != ERROR_SUCCESS ||
+        type != REG_SZ) {
+      return {};
+    }
+    std::vector<char> buffer(static_cast<size_t>(size) + 1);
+    if (RegQueryValueExA(this->Key, ansi.c_str(), nullptr, &type,
+                         reinterpret_cast<BYTE*>(buffer.data()),
+                         &size) != ERROR_SUCCESS ||
+        type != REG_SZ) {
+      return {};
+    }
+    std::string utf8;
+    return Encoding::Win95ToUtf8(buffer.data(), utf8) ? utf8 : std::string{};
+#  else
     if (!this->Key ||
         RegQueryValueExW(this->Key, value, nullptr, &type, nullptr, &size) !=
           ERROR_SUCCESS ||
@@ -1714,6 +1744,7 @@ public:
     }
 
     return Encoding::ToNarrow(buffer.data());
+#  endif
   }
 
   /** Read a REG_DWORD value, assigning the result only on success. */
@@ -1722,11 +1753,20 @@ public:
     DWORD type = 0;
     DWORD data = 0;
     DWORD size = sizeof(data);
+#  ifdef CMAKE_WIN95
+    std::string ansi;
+    if (!this->Key || !ToAnsi(value, ansi) ||
+        RegQueryValueExA(this->Key, ansi.c_str(), nullptr, &type,
+                         reinterpret_cast<BYTE*>(&data),
+                         &size) != ERROR_SUCCESS ||
+        type != REG_DWORD || size != sizeof(data)) {
+#  else
     if (!this->Key ||
         RegQueryValueExW(this->Key, value, nullptr, &type,
                          reinterpret_cast<BYTE*>(&data),
                          &size) != ERROR_SUCCESS ||
         type != REG_DWORD || size != sizeof(data)) {
+#  endif
       return false;
     }
     result = data;
@@ -1734,6 +1774,14 @@ public:
   }
 
 private:
+#  ifdef CMAKE_WIN95
+  static bool ToAnsi(wchar_t const* value, std::string& ansi)
+  {
+    std::string utf8;
+    return Encoding::Win95ToUtf8(std::wstring(value), utf8) &&
+      Encoding::Win95ToAnsi(utf8, ansi);
+  }
+#  endif
   HKEY Key = nullptr;
 };
 
@@ -1862,7 +1910,15 @@ char const* SystemInformationImplementation::GetHostname()
 {
   if (this->Hostname.empty()) {
     this->Hostname = "localhost";
-#if defined(_WIN32)
+#if defined(CMAKE_WIN95)
+    char name[MAX_COMPUTERNAME_LENGTH + 1];
+    DWORD size = sizeof(name);
+    std::string utf8;
+    if (GetComputerNameA(name, &size) && size > 0 && size < sizeof(name) &&
+        Encoding::Win95ToUtf8(std::string(name, size), utf8)) {
+      this->Hostname.swap(utf8);
+    }
+#elif defined(_WIN32)
     WORD wVersionRequested;
     WSADATA wsaData;
     char name[255];
@@ -1890,7 +1946,7 @@ int SystemInformationImplementation::GetFullyQualifiedDomainName(
   // in the event of absolute failure return localhost.
   fqdn = "localhost";
 
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(CMAKE_WIN95)
   int ierr;
   // TODO - a more robust implementation for windows, see comments
   // in unix implementation.
@@ -2822,7 +2878,7 @@ bool SystemInformationImplementation::RetrieveClassicalCPUCacheDetails()
 #endif
 }
 
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(CMAKE_WIN95)
 typedef struct _PROCESSOR_POWER_INFORMATION
 {
   ULONG Number;
@@ -2858,6 +2914,7 @@ bool SystemInformationImplementation::RetrieveCPUClockSpeed()
     }
   }
 #  endif
+#  ifndef CMAKE_WIN95
   // CallNtPowerInformation writes one record per logical processor; a
   // fixed 64-entry buffer overflows across multiple processor groups.
   using GetMaximumProcessorCountType = DWORD(WINAPI*)(WORD);
@@ -2893,6 +2950,7 @@ bool SystemInformationImplementation::RetrieveCPUClockSpeed()
     this->CPUSpeedInMHz = (float)powerInfo[0].MaxMhz;
     retrieved = true;
   }
+#  endif
 
   if (!retrieved) {
     unsigned int uiRepetitions = 1;
@@ -4094,7 +4152,7 @@ long long SystemInformationImplementation::GetHostMemoryAvailable(
   if (hostLimitEnvVarName) {
     char const* hostLimitEnvVarValue = getenv(hostLimitEnvVarName);
     if (hostLimitEnvVarValue) {
-      long long hostLimit = std::atoll(hostLimitEnvVarValue);
+      long long hostLimit = std::strtoll(hostLimitEnvVarValue, nullptr, 10);
       if (hostLimit > 0) {
         memTotal = min(hostLimit, memTotal);
       }
@@ -4118,7 +4176,7 @@ long long SystemInformationImplementation::GetProcMemoryAvailable(
   if (procLimitEnvVarName) {
     char const* procLimitEnvVarValue = getenv(procLimitEnvVarName);
     if (procLimitEnvVarValue) {
-      long long procLimit = std::atoll(procLimitEnvVarValue);
+      long long procLimit = std::strtoll(procLimitEnvVarValue, nullptr, 10);
       if (procLimit > 0) {
         memAvail = min(procLimit, memAvail);
       }
@@ -5806,27 +5864,35 @@ bool SystemInformationImplementation::QueryOSInformation()
 
   this->OSName = "Windows";
 
+#  ifdef CMAKE_WIN95
+  OSVERSIONINFOA osvi = {};
+  osvi.dwOSVersionInfoSize = sizeof(osvi);
+  if (!GetVersionExA(&osvi)) {
+    return false;
+  }
+#  else
   OSVERSIONINFOEXW osvi = {};
   osvi.dwOSVersionInfoSize = sizeof(osvi);
-#  ifdef KWSYS_WINDOWS_DEPRECATED_GetVersionEx
-#    pragma warning(push)
-#    ifdef __INTEL_COMPILER
-#      pragma warning(disable : 1478)
-#    elif defined __clang__
-#      pragma clang diagnostic push
-#      pragma clang diagnostic ignored "-Wdeprecated-declarations"
-#    else
-#      pragma warning(disable : 4996)
+#    ifdef KWSYS_WINDOWS_DEPRECATED_GetVersionEx
+#      pragma warning(push)
+#      ifdef __INTEL_COMPILER
+#        pragma warning(disable : 1478)
+#      elif defined __clang__
+#        pragma clang diagnostic push
+#        pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#      else
+#        pragma warning(disable : 4996)
+#      endif
 #    endif
-#  endif
   if (!GetVersionExW((OSVERSIONINFOW*)&osvi)) {
     return false;
   }
-#  ifdef KWSYS_WINDOWS_DEPRECATED_GetVersionEx
-#    ifdef __clang__
-#      pragma clang diagnostic pop
-#    else
-#      pragma warning(pop)
+#    ifdef KWSYS_WINDOWS_DEPRECATED_GetVersionEx
+#      ifdef __clang__
+#        pragma clang diagnostic pop
+#      else
+#        pragma warning(pop)
+#      endif
 #    endif
 #  endif
 
@@ -5835,6 +5901,31 @@ bool SystemInformationImplementation::QueryOSInformation()
     std::to_string(osvi.dwMinorVersion) + '.' +
     std::to_string(osvi.dwBuildNumber & 0xFFFF);
 
+#  ifdef CMAKE_WIN95
+  this->OSVersion = this->OSName;
+  if (osvi.dwPlatformId == VER_PLATFORM_WIN32_WINDOWS &&
+      osvi.dwMajorVersion == 4) {
+    if (osvi.dwMinorVersion == 0) {
+      this->OSVersion += " 95";
+      if (osvi.szCSDVersion[1] == 'C') {
+        this->OSVersion += " OSR 2.5";
+      } else if (osvi.szCSDVersion[1] == 'B') {
+        this->OSVersion += " OSR 2";
+      }
+    } else if (osvi.dwMinorVersion == 10) {
+      this->OSVersion += osvi.szCSDVersion[1] == 'A' ? " 98 SE" : " 98";
+    } else if (osvi.dwMinorVersion == 90) {
+      this->OSVersion += " Me";
+    }
+  }
+  if (osvi.szCSDVersion[0] != '\0' && osvi.szCSDVersion[0] != ' ') {
+    std::string suffix;
+    if (Encoding::Win95ToUtf8(osvi.szCSDVersion, suffix)) {
+      this->OSVersion += ' ' + suffix;
+    }
+  }
+  this->GetHostname();
+#  else
   if (osvi.dwMajorVersion >= 6) {
     WindowsRegistryKey key(L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",
                            KEY_WOW64_64KEY);
@@ -5952,6 +6043,7 @@ bool SystemInformationImplementation::QueryOSInformation()
     WSACleanup();
   }
   this->Hostname = name;
+#  endif
 
   char const* arch = getenv("PROCESSOR_ARCHITECTURE");
   char const* wow64 = getenv("PROCESSOR_ARCHITEW6432");

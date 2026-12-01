@@ -39,8 +39,12 @@ int kwsysString_isascii(char c)
 
 int kwsysString_isblank(char c)
 {
+#  ifdef CMAKE_WIN95
+  return c == ' ' || c == '\t';
+#  else
   unsigned char const uc = (unsigned char)c;
   return uc < 0x80 && isblank(uc);
+#  endif
 }
 
 int kwsysString_iscntrl(char c)

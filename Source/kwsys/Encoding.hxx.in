@@ -61,6 +61,8 @@ public:
   // Convert at ANSI API boundaries; reject invalid or lossy conversions.
   static bool Win95ToAnsi(std::string const&, std::string&);
   static bool Win95ToUtf8(std::string const&, std::string&);
+  // Preserve embedded nulls in counted text.
+  static bool Win95ToUtf8(std::wstring const&, std::string&);
   static bool Win95Utf8ToWide(std::string const&, std::wstring&);
 #  endif
 

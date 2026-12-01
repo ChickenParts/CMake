@@ -598,6 +598,20 @@ void cmLocalNinjaGenerator::AppendCustomCommandLines(
 {
   auto* gg = this->GetGlobalNinjaGenerator();
 
+#if defined(_WIN32) && defined(CMAKE_WIN95)
+  std::string const workingDirectory = ccg.GetWorkingDirectory().empty()
+    ? this->GetCurrentBinaryDirectory()
+    : ccg.GetWorkingDirectory();
+  std::string runInDirectory;
+  if (workingDirectory != this->GetCMakeInstance()->GetHomeOutputDirectory()) {
+    runInDirectory = cmStrCat(
+      this->ConvertToOutputFormat(cmSystemTools::GetCMakeCommand(),
+                                  cmOutputConverter::SHELL),
+      " -E chdir "_s,
+      this->ConvertToOutputFormat(workingDirectory, cmOutputConverter::SHELL),
+      " "_s);
+  }
+#else
   if (ccg.GetNumberOfCommands() > 0) {
     std::string wd = ccg.GetWorkingDirectory();
     if (wd.empty()) {
@@ -605,17 +619,21 @@ void cmLocalNinjaGenerator::AppendCustomCommandLines(
     }
 
     std::ostringstream cdCmd;
-#ifdef _WIN32
+#  ifdef _WIN32
     std::string cdStr = "cd /D ";
-#else
+#  else
     std::string cdStr = "cd ";
-#endif
+#  endif
     cdCmd << cdStr
           << this->ConvertToOutputFormat(wd, cmOutputConverter::SHELL);
     cmdLines.push_back(cdCmd.str());
   }
+#endif
 
   std::string launcher = this->MakeCustomLauncher(ccg);
+#if defined(_WIN32) && defined(CMAKE_WIN95)
+  launcher.insert(0, runInDirectory);
+#endif
 
   for (unsigned i = 0; i != ccg.GetNumberOfCommands(); ++i) {
     std::string c = ccg.GetCommand(i);

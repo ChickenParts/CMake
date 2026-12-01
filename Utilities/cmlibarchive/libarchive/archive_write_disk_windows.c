@@ -582,6 +582,7 @@ la_mktemp(struct archive_write_disk *a)
 	return (fd);
 }
 
+#ifndef CMAKE_WIN95
 static int
 la_CreateHardLinkW(wchar_t *linkname, wchar_t *target)
 {
@@ -609,6 +610,7 @@ la_CreateHardLinkW(wchar_t *linkname, wchar_t *target)
 	}
 	return (ret);
 }
+#endif
 
 /*
  * Create file or directory symbolic link
@@ -713,14 +715,20 @@ la_CreateSymbolicLinkW(const wchar_t *linkname, const wchar_t *target,
 static int
 la_ftruncate(HANDLE handle, int64_t length)
 {
+#ifndef CMAKE_WIN95
 	LARGE_INTEGER distance;
+#endif
 
 	if (GetFileType(handle) != FILE_TYPE_DISK) {
 		errno = EBADF;
 		return (-1);
 	}
+#ifdef CMAKE_WIN95
+	if (!__la_win95_seek_absolute(handle, length)) {
+#else
 	distance.QuadPart = length;
 	if (!SetFilePointerEx(handle, distance, NULL, FILE_BEGIN)) {
+#endif
 		la_dosmaperr(GetLastError());
 		return (-1);
 	}
@@ -839,6 +847,14 @@ _archive_write_disk_header(struct archive *_a, struct archive_entry *entry)
 	a->name = a->_name_data.s;
 	archive_clear_error(&a->archive);
 
+#ifdef CMAKE_WIN95
+	if (archive_entry_hardlink(a->entry) != NULL ||
+	    archive_entry_hardlink_w(a->entry) != NULL) {
+		archive_set_error(&a->archive, ENOTSUP,
+		    "Hard links are unavailable on this host");
+		return (ARCHIVE_FAILED);
+	}
+#endif
 	/*
 	 * Clean up the requested path.  This is necessary for correct
 	 * dir restores; the dir restore logic otherwise gets messed
@@ -1669,6 +1685,7 @@ create_filesystem_object(struct archive_write_disk *a)
 
 	/* We identify hard/symlinks according to the link names. */
 	/* Since link(2) and symlink(2) don't handle modes, we're done here. */
+#ifndef CMAKE_WIN95
 	linkname = archive_entry_hardlink_w(a->entry);
 	if (linkname != NULL) {
 		wchar_t *linksanitized, *linkfull, *namefull;
@@ -1764,6 +1781,7 @@ create_filesystem_object(struct archive_write_disk *a)
 		free(namefull);
 		return (r);
 	}
+#endif
 	linkname = archive_entry_symlink_w(a->entry);
 	if (linkname != NULL) {
 		/*

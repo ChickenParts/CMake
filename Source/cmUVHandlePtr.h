@@ -205,6 +205,7 @@ struct uv_idle_ptr : public uv_handle_ptr_<uv_idle_t>
   void stop();
 };
 
+#ifndef UV_WIN95
 struct uv_signal_ptr : public uv_handle_ptr_<uv_signal_t>
 {
   using uv_handle_ptr_<uv_signal_t>::uv_handle_ptr_;
@@ -215,6 +216,7 @@ struct uv_signal_ptr : public uv_handle_ptr_<uv_signal_t>
 
   void stop();
 };
+#endif
 
 struct uv_pipe_ptr : public uv_handle_ptr_<uv_pipe_t>
 {
@@ -245,6 +247,7 @@ struct uv_timer_ptr : public uv_handle_ptr_<uv_timer_t>
   void stop();
 };
 
+#ifndef UV_WIN95
 struct uv_tty_ptr : public uv_handle_ptr_<uv_tty_t>
 {
   using uv_handle_ptr_<uv_tty_t>::uv_handle_ptr_;
@@ -253,6 +256,7 @@ struct uv_tty_ptr : public uv_handle_ptr_<uv_tty_t>
 
   int init(uv_loop_t& loop, int fd, int readable, void* data = nullptr);
 };
+#endif
 
 using uv_stream_ptr = uv_handle_ptr_<uv_stream_t>;
 using uv_handle_ptr = uv_handle_ptr_<uv_handle_t>;
@@ -269,7 +273,9 @@ UV_HANDLE_PTR_INSTANTIATE_EXTERN(async)
 
 UV_HANDLE_PTR_INSTANTIATE_EXTERN(idle)
 
+#  ifndef UV_WIN95
 UV_HANDLE_PTR_INSTANTIATE_EXTERN(signal)
+#  endif
 
 UV_HANDLE_PTR_INSTANTIATE_EXTERN(pipe)
 
@@ -279,12 +285,15 @@ UV_HANDLE_PTR_INSTANTIATE_EXTERN(stream)
 
 UV_HANDLE_PTR_INSTANTIATE_EXTERN(timer)
 
+#  ifndef UV_WIN95
 UV_HANDLE_PTR_INSTANTIATE_EXTERN(tty)
+#  endif
 
 #  undef UV_HANDLE_PTR_INSTANTIATE_EXTERN
 
 #endif
 
+#ifndef UV_WIN95
 /**
  * Wraps uv_write to add synchronous cancellation.
  *
@@ -307,4 +316,5 @@ UV_HANDLE_PTR_INSTANTIATE_EXTERN(tty)
  */
 int uv_write(uv_stream_t* handle, uv_buf_t const bufs[], unsigned int nbufs,
              std::weak_ptr<std::function<void(int)>> cb);
+#endif
 }

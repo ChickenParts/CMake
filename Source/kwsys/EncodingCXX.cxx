@@ -174,9 +174,6 @@ static bool Win95Utf8Encode(std::wstring const& wide, std::string& out)
 {
   for (size_t i = 0; i < wide.size(); ++i) {
     unsigned int cp = static_cast<unsigned short>(wide[i]);
-    if (!cp) {
-      return false;
-    }
     if (cp >= 0xd800 && cp <= 0xdbff) {
       if (++i == wide.size()) {
         return false;
@@ -277,6 +274,16 @@ bool Encoding::Win95ToAnsi(std::string const& s, std::string& out)
 bool Encoding::Win95ToUtf8(std::string const& s, std::string& out)
 {
   return Win95Convert(s, false, out);
+}
+
+bool Encoding::Win95ToUtf8(std::wstring const& s, std::string& out)
+{
+  std::string result;
+  if (!Win95Utf8Encode(s, result)) {
+    return false;
+  }
+  out.swap(result);
+  return true;
 }
 
 bool Encoding::Win95Utf8ToWide(std::string const& s, std::wstring& out)

@@ -59,7 +59,8 @@
 #  include "cmProcessTools.h"
 #endif
 
-#if !defined(CMAKE_BOOTSTRAP) && defined(_WIN32) && !defined(__CYGWIN__)
+#if !defined(CMAKE_BOOTSTRAP) && defined(_WIN32) && !defined(__CYGWIN__) &&   \
+  !defined(CMAKE_WIN95)
 #  include "cmVisualStudioWCEPlatformParser.h"
 #endif
 
@@ -921,7 +922,7 @@ cmsys::Status SymlinkInternal(std::string const& file,
                               std::string const& link);
 int ExecuteEchoColor(std::vector<std::string> const& args);
 int ExecuteLinkScript(std::vector<std::string> const& args);
-#if defined(_WIN32) && !defined(__CYGWIN__)
+#if defined(_WIN32) && !defined(__CYGWIN__) && !defined(CMAKE_WIN95)
 int WindowsCEEnvironment(char const* version, std::string const& name);
 #endif
 int RunPreprocessor(std::vector<std::string> const& command,
@@ -2888,6 +2889,7 @@ int _cmake_E_comspec(Command::Arguments args)
   return 1;
 }
 
+#  if !defined(CMAKE_WIN95)
 int _cmake_E_env_vs8_wince(Command::Arguments args)
 {
   if (args.size() != 3) {
@@ -2905,6 +2907,10 @@ int _cmake_E_env_vs9_wince(Command::Arguments args)
   cmSystemTools::InitializeCMake(args[0].c_str());
   return WindowsCEEnvironment("9.0", args[2]);
 }
+#  else
+std::nullptr_t constexpr _cmake_E_env_vs8_wince = nullptr;
+std::nullptr_t constexpr _cmake_E_env_vs9_wince = nullptr;
+#  endif
 #else
 std::nullptr_t constexpr _cmake_E_write_regv = nullptr;
 std::nullptr_t constexpr _cmake_E_delete_regv = nullptr;
@@ -3453,7 +3459,7 @@ int ExecuteLinkScript(std::vector<std::string> const& args)
   return result;
 }
 
-#if defined(_WIN32) && !defined(__CYGWIN__)
+#if defined(_WIN32) && !defined(__CYGWIN__) && !defined(CMAKE_WIN95)
 int WindowsCEEnvironment(char const* version, std::string const& name)
 {
 #  if !defined(CMAKE_BOOTSTRAP)

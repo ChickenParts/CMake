@@ -296,6 +296,10 @@ extern ssize_t	 __la_write(int fd, const void *buf, size_t nbytes);
 
 extern wchar_t *__la_win_permissive_name(const char *name);
 extern wchar_t *__la_win_permissive_name_w(const wchar_t *wname);
+#ifdef CMAKE_WIN95
+extern BOOL __la_win95_narrow_path(const wchar_t *path, char result[MAX_PATH]);
+extern BOOL __la_win95_seek_absolute(HANDLE handle, int64_t offset);
+#endif
 extern void __la_dosmaperr(unsigned long e);
 #define la_dosmaperr(e) __la_dosmaperr(e)
 extern struct archive_entry *__la_win_entry_in_posix_pathseparator(

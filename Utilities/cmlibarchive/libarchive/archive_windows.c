@@ -51,6 +51,7 @@
 #include "archive_time_private.h"
 #include <ctype.h>
 #include <errno.h>
+#include <limits.h>
 #include <stddef.h>
 #ifdef HAVE_SYS_UTIME_H
 #include <sys/utime.h>
@@ -250,6 +251,59 @@ la_CreateFile(const char *path, DWORD dwDesiredAccess, DWORD dwShareMode,
 	return (handle);
 }
 
+#ifdef CMAKE_WIN95
+BOOL
+__la_win95_narrow_path(const wchar_t *path, char result[MAX_PATH])
+{
+	wchar_t roundtrip[MAX_PATH];
+	char *destination = result;
+	int capacity = MAX_PATH;
+	int length;
+	BOOL substituted = FALSE;
+
+	if (path == NULL || path[0] == L'\0') {
+		SetLastError(ERROR_INVALID_NAME);
+		return FALSE;
+	}
+	if (wcsncmp(path, L"\\\\?\\UNC\\", 8) == 0) {
+		result[0] = result[1] = '\\';
+		destination += 2;
+		capacity -= 2;
+		path += 8;
+	} else if (wcsncmp(path, L"\\\\?\\", 4) == 0) {
+		path += 4;
+		if (path[0] == L'\0' || path[1] != L':' || path[2] != L'\\') {
+			SetLastError(ERROR_INVALID_NAME);
+			return FALSE;
+		}
+	}
+
+	length = WideCharToMultiByte(CP_ACP, 0, path, -1,
+	    destination, capacity, NULL, &substituted);
+	if (length == 0)
+		return FALSE;
+	if (substituted ||
+	    MultiByteToWideChar(CP_ACP, 0, destination, length,
+	        roundtrip, MAX_PATH) == 0 ||
+	    wcscmp(path, roundtrip) != 0) {
+		SetLastError(ERROR_NO_UNICODE_TRANSLATION);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+BOOL
+__la_win95_seek_absolute(HANDLE handle, int64_t offset)
+{
+	if (offset < 0 || offset > LONG_MAX) {
+		SetLastError(ERROR_INVALID_PARAMETER);
+		return FALSE;
+	}
+	return SetFilePointer(handle, (LONG)offset, NULL, FILE_BEGIN) !=
+	    INVALID_SET_FILE_POINTER;
+}
+#endif
+
 #if defined(__LA_LSEEK_NEEDED)
 __int64
 __la_lseek(int fd, __int64 offset, int whence)
@@ -361,6 +415,8 @@ __la_open(const char *path, int flags, ...)
 		/* Borland has no mode argument.
 		   TODO: Fix mode of new file.  */
 		r = _open(path, flags);
+#elif defined(CMAKE_WIN95)
+		r = _sopen(path, flags, _SH_DENYNO, pmode);
 #else
 		_sopen_s(&r, path, flags, _SH_DENYNO, pmode);
 #endif
@@ -383,7 +439,11 @@ __la_open(const char *path, int flags, ...)
 			return (-1);
 		}
 	}
+#ifdef CMAKE_WIN95
+	r = _wsopen(ws, flags, _SH_DENYNO, pmode);
+#else
 	_wsopen_s(&r, ws, flags, _SH_DENYNO, pmode);
+#endif
 	if (r < 0 && errno == EACCES && (flags & O_CREAT) != 0) {
 		/* Simulate other POSIX system action to pass our test suite. */
 		attr = GetFileAttributesW(ws);
@@ -470,7 +530,11 @@ __la_wopen(const wchar_t *path, int flags, ...)
 			return (r);
 		}
 	}
+#ifdef CMAKE_WIN95
+	r = _wsopen(path, flags, _SH_DENYNO, pmode);
+#else
 	_wsopen_s(&r, path, flags, _SH_DENYNO, pmode);
+#endif
 	if (r < 0 && errno == EACCES && (flags & O_CREAT) != 0) {
 		/* Simulate other POSIX system action to pass our test suite. */
 		attr = GetFileAttributesW(path);

@@ -11,6 +11,7 @@
 
 #include <cmext/string_view>
 
+#include "cmsys/Encoding.hxx"
 #include "cmsys/RegularExpression.hxx"
 #include "cmsys/String.h"
 
@@ -62,7 +63,9 @@ int Strucmp(cm::string_view l, cm::string_view r)
 #if defined(_WIN32) && !defined(__CYGWIN__)
 bool Is64BitWindows()
 {
-#  if defined(_WIN64)
+#  if defined(CMAKE_WIN95)
+  return false;
+#  elif defined(_WIN64)
   // 64-bit programs run only on Win64
   return true;
 #  else
@@ -141,6 +144,189 @@ private:
   HKEY Handler;
 };
 
+#  ifdef CMAKE_WIN95
+static std::string RegistryAnsi(cm::string_view input)
+{
+  std::string result;
+  if (!cmsys::Encoding::Win95ToAnsi(std::string(input.data(), input.size()),
+                                    result)) {
+    throw registry_error(
+      "Registry text cannot be represented in the ANSI code page.");
+  }
+  return result;
+}
+static std::string RegistryUtf8(std::string const& input)
+{
+  std::string result;
+  if (!cmsys::Encoding::Win95ToUtf8(input, result)) {
+    throw registry_error("Registry text cannot be converted to UTF-8.");
+  }
+  return result;
+}
+KeyHandler KeyHandler::OpenKey(cm::string_view rootKey, cm::string_view subKey,
+                               View view)
+{
+  if (view == View::Reg64) {
+    throw registry_error("No 64bit registry on Windows32.");
+  }
+  HKEY root;
+  if (rootKey == "HKCU"_s || rootKey == "HKEY_CURRENT_USER"_s) {
+    root = HKEY_CURRENT_USER;
+  } else if (rootKey == "HKLM"_s || rootKey == "HKEY_LOCAL_MACHINE"_s) {
+    root = HKEY_LOCAL_MACHINE;
+  } else if (rootKey == "HKCR"_s || rootKey == "HKEY_CLASSES_ROOT"_s) {
+    root = HKEY_CLASSES_ROOT;
+  } else if (rootKey == "HKCC"_s || rootKey == "HKEY_CURRENT_CONFIG"_s) {
+    root = HKEY_CURRENT_CONFIG;
+  } else if (rootKey == "HKU"_s || rootKey == "HKEY_USERS"_s) {
+    root = HKEY_USERS;
+  } else {
+    throw registry_error("Invalid registry root.");
+  }
+  std::string key = RegistryAnsi(subKey);
+  std::replace(key.begin(), key.end(), '/', '\\');
+  HKEY h;
+  LSTATUS status = RegOpenKeyExA(root, key.c_str(), 0, KEY_READ, &h);
+  if (status != ERROR_SUCCESS) {
+    throw registry_error(FormatSystemError(status));
+  }
+  return KeyHandler(h);
+}
+KeyHandler KeyHandler::OpenKey(cm::string_view key, View view)
+{
+  auto start = key.find_first_of("\\/"_s);
+  return OpenKey(key.substr(0, start),
+                 start == cm::string_view::npos ? cm::string_view{ ""_s }
+                                                : key.substr(start + 1),
+                 view);
+}
+std::string KeyHandler::FormatSystemError(LSTATUS status)
+{
+  return cmStrCat("Windows Registry error ", status);
+}
+std::string KeyHandler::ReadValue(cm::string_view name,
+                                  ValueTypeSet supportedTypes,
+                                  cm::string_view separator)
+{
+  std::string valueName = RegistryAnsi(name);
+  DWORD size = 0, type = 0;
+  LSTATUS status = RegQueryValueExA(this->Handler, valueName.c_str(), nullptr,
+                                    &type, nullptr, &size);
+  if (status != ERROR_SUCCESS) {
+    throw registry_error(FormatSystemError(status));
+  }
+  std::vector<BYTE> data(static_cast<size_t>(size) + 2, 0);
+  status = RegQueryValueExA(this->Handler, valueName.c_str(), nullptr, &type,
+                            data.data(), &size);
+  if (status != ERROR_SUCCESS || size > data.size() - 2) {
+    throw registry_error(FormatSystemError(status));
+  }
+  auto valueType = ToValueType(type);
+  if (!valueType || !supportedTypes.contains(*valueType)) {
+    throw registry_error("Unsupported registry value type.");
+  }
+  if (type == REG_DWORD && size == sizeof(std::uint32_t)) {
+    std::uint32_t n;
+    memcpy(&n, data.data(), sizeof(n));
+    return std::to_string(n);
+  }
+  if (type == REG_QWORD && size == sizeof(std::uint64_t)) {
+    std::uint64_t n;
+    memcpy(&n, data.data(), sizeof(n));
+    return std::to_string(n);
+  }
+  if (type == REG_SZ || type == REG_EXPAND_SZ) {
+    auto text = reinterpret_cast<char const*>(data.data());
+    if (size && memchr(text, 0, size) != text + size - 1) {
+      throw registry_error("Malformed registry string.");
+    }
+    std::string raw(text);
+    if (type == REG_EXPAND_SZ) {
+      DWORD n = ExpandEnvironmentStringsA(raw.c_str(), nullptr, 0);
+      if (!n) {
+        throw registry_error(FormatSystemError(GetLastError()));
+      }
+      std::vector<char> expanded(n);
+      DWORD got = ExpandEnvironmentStringsA(raw.c_str(), expanded.data(), n);
+      if (!got || got > n) {
+        throw registry_error(FormatSystemError(GetLastError()));
+      }
+      raw = expanded.data();
+    }
+    return RegistryUtf8(raw);
+  }
+  if (type == REG_MULTI_SZ) {
+    static_cast<void>(separator);
+    if (size < 2 || data[size - 1] || data[size - 2]) {
+      throw registry_error("Malformed registry multi-string.");
+    }
+    std::string result;
+    for (size_t i = 0; i + 1 < size;) {
+      char const* str = reinterpret_cast<char const*>(data.data() + i);
+      size_t len = strlen(str);
+      if (!len) {
+        break;
+      }
+      if (!result.empty()) {
+        result += ';';
+      }
+      result += RegistryUtf8(std::string(str, len));
+      i += len + 1;
+    }
+    return result;
+  }
+  throw registry_error("Malformed or unsupported registry value.");
+}
+std::vector<std::string> KeyHandler::GetValueNames()
+{
+  DWORD max = 0;
+  LSTATUS status = RegQueryInfoKeyA(this->Handler, nullptr, nullptr, nullptr,
+                                    nullptr, nullptr, nullptr, nullptr, &max,
+                                    nullptr, nullptr, nullptr);
+  if (status != ERROR_SUCCESS) {
+    throw registry_error(FormatSystemError(status));
+  }
+  std::vector<char> data(static_cast<size_t>(max) + 1);
+  std::vector<std::string> result;
+  for (DWORD index = 0;; ++index) {
+    DWORD size = static_cast<DWORD>(data.size());
+    status = RegEnumValueA(this->Handler, index, data.data(), &size, nullptr,
+                           nullptr, nullptr, nullptr);
+    if (status == ERROR_NO_MORE_ITEMS) {
+      return result;
+    }
+    if (status != ERROR_SUCCESS) {
+      throw registry_error(FormatSystemError(status));
+    }
+    std::string name = RegistryUtf8(std::string(data.data(), size));
+    result.push_back(name.empty() ? "(default)" : name);
+  }
+}
+std::vector<std::string> KeyHandler::GetSubKeys()
+{
+  DWORD max = 0;
+  LSTATUS status =
+    RegQueryInfoKeyA(this->Handler, nullptr, nullptr, nullptr, nullptr, &max,
+                     nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+  if (status != ERROR_SUCCESS) {
+    throw registry_error(FormatSystemError(status));
+  }
+  std::vector<char> data(static_cast<size_t>(max) + 1);
+  std::vector<std::string> result;
+  for (DWORD index = 0;; ++index) {
+    DWORD length = static_cast<DWORD>(data.size());
+    status = RegEnumKeyExA(this->Handler, index, data.data(), &length, nullptr,
+                           nullptr, nullptr, nullptr);
+    if (status == ERROR_NO_MORE_ITEMS) {
+      return result;
+    }
+    if (status != ERROR_SUCCESS) {
+      throw registry_error(FormatSystemError(status));
+    }
+    result.push_back(RegistryUtf8(data.data()));
+  }
+}
+#  else
 KeyHandler KeyHandler::OpenKey(cm::string_view rootKey, cm::string_view subKey,
                                View view)
 {
@@ -390,6 +576,7 @@ std::vector<std::string> KeyHandler::GetSubKeys()
 
   return subKeys;
 }
+#  endif
 #endif
 
 // ExpressionParser: Helper to parse expression holding multiple

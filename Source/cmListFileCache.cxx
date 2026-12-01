@@ -124,7 +124,15 @@ bool cmListFileParser::ParseFile()
 {
   std::string const* filename = &this->FileName;
 
-#ifdef _WIN32
+#if defined(_WIN32) && defined(CMAKE_WIN95)
+  std::string ansiFileName;
+  if (!cmsys::Encoding::Win95ToAnsi(*filename, ansiFileName)) {
+    this->IssueFileOpenError(
+      cmStrCat("Cannot encode file path \""_s, this->FileName, "\""_s));
+    return false;
+  }
+  filename = &ansiFileName;
+#elif defined(_WIN32)
   std::string expandedFileName = cmsys::Encoding::ToNarrow(
     cmSystemTools::ConvertToWindowsExtendedPath(*filename));
   filename = &expandedFileName;

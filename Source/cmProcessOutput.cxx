@@ -8,6 +8,12 @@
 
 #  include <windows.h>
 
+#  ifdef CMAKE_WIN95
+#    include <climits>
+
+#    include "cmsys/Encoding.hxx"
+#  endif
+
 unsigned int cmProcessOutput::defaultCodepage =
   KWSYS_ENCODING_DEFAULT_CODEPAGE;
 #endif
@@ -62,6 +68,9 @@ bool cmProcessOutput::DecodeText(std::string raw, std::string& decoded,
   return true;
 #else
   bool success = true;
+#  ifdef CMAKE_WIN95
+  bool const fullChunk = id > 0 && bufferSize > 0 && raw.size() == bufferSize;
+#  endif
   decoded = raw;
   if (id > 0) {
     if (rawparts.size() < id) {
@@ -74,6 +83,29 @@ bool cmProcessOutput::DecodeText(std::string raw, std::string& decoded,
     decoded = raw;
   }
   if (raw.size() > 0 && codepage != defaultCodepage) {
+#  ifdef CMAKE_WIN95
+    CPINFO cpinfo;
+    if (fullChunk && GetCPInfo(codepage, &cpinfo) && cpinfo.MaxCharSize == 2 &&
+        cpinfo.LeadByte[0] != 0) {
+      // Walk forward so a trail byte in the lead-byte range isn't mistaken
+      // for the start of another character.
+      for (size_t i = 0; i < raw.size();) {
+        if (IsDBCSLeadByteEx(codepage, static_cast<BYTE>(raw[i++]))) {
+          if (i == raw.size()) {
+            rawparts[id - 1].assign(1, raw.back());
+            raw.pop_back();
+            break;
+          }
+          ++i;
+        }
+      }
+    }
+    if (raw.empty()) {
+      decoded.clear();
+    } else {
+      success = DoDecodeText(raw, decoded, nullptr);
+    }
+#  else
     success = false;
     CPINFOEXW cpinfo;
     if (id > 0 && bufferSize > 0 && raw.size() == bufferSize &&
@@ -118,6 +150,7 @@ bool cmProcessOutput::DecodeText(std::string raw, std::string& decoded,
     } else {
       success = DoDecodeText(raw, decoded, nullptr);
     }
+#  endif
   }
   return success;
 #endif
@@ -143,6 +176,24 @@ bool cmProcessOutput::DecodeText(std::vector<char> raw,
 bool cmProcessOutput::DoDecodeText(std::string raw, std::string& decoded,
                                    wchar_t* lastChar)
 {
+#  ifdef CMAKE_WIN95
+  static_cast<void>(lastChar);
+  if (raw.size() > INT_MAX) {
+    return false;
+  }
+  int const size = static_cast<int>(raw.size());
+  int const wideSize =
+    MultiByteToWideChar(codepage, 0, raw.data(), size, nullptr, 0);
+  if (wideSize <= 0) {
+    return false;
+  }
+  std::wstring wide(wideSize, L'\0');
+  if (MultiByteToWideChar(codepage, 0, raw.data(), size, wide.data(),
+                          wideSize) != wideSize) {
+    return false;
+  }
+  return cmsys::Encoding::Win95ToUtf8(wide, decoded);
+#  else
   bool success = false;
   int const wlength =
     MultiByteToWideChar(codepage, 0, raw.c_str(), int(raw.size()), nullptr, 0);
@@ -168,5 +219,6 @@ bool cmProcessOutput::DoDecodeText(std::string raw, std::string& decoded,
     }
   }
   return success;
+#  endif
 }
 #endif

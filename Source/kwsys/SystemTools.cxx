@@ -290,6 +290,36 @@ static time_t windows_filetime_to_posix_time(const FILETIME& ft)
   // converts back from 100-nanoseconds to seconds
   return date.QuadPart / 10000000;
 }
+
+static BOOL GetFileAttributeData(std::string const& path,
+                                 WIN32_FILE_ATTRIBUTE_DATA& data)
+{
+#  ifdef CMAKE_WIN95
+  std::string ansi;
+  if (!KWSYS_NAMESPACE::Encoding::Win95ToAnsi(path, ansi) ||
+      ansi.find_first_of("*?") != std::string::npos) {
+    SetLastError(ERROR_INVALID_NAME);
+    return FALSE;
+  }
+  WIN32_FIND_DATAA found;
+  HANDLE search = FindFirstFileA(ansi.c_str(), &found);
+  if (search == INVALID_HANDLE_VALUE) {
+    return FALSE;
+  }
+  FindClose(search);
+  data.dwFileAttributes = found.dwFileAttributes;
+  data.ftCreationTime = found.ftCreationTime;
+  data.ftLastAccessTime = found.ftLastAccessTime;
+  data.ftLastWriteTime = found.ftLastWriteTime;
+  data.nFileSizeHigh = found.nFileSizeHigh;
+  data.nFileSizeLow = found.nFileSizeLow;
+  return TRUE;
+#  else
+  return GetFileAttributesExW(
+    KWSYS_NAMESPACE::Encoding::ToWindowsExtendedPath(path).c_str(),
+    GetFileExInfoStandard, &data);
+#  endif
+}
 #endif
 
 #ifdef KWSYS_WINDOWS_DIRS
@@ -985,12 +1015,7 @@ Status SystemTools::MakeDirectory(std::string const& path, mode_t const* mode)
   std::string::size_type pos = 0;
   std::string topdir;
   while ((pos = dir.find('/', pos)) != std::string::npos) {
-    // all underlying functions use C strings, so temporarily
-    // end the string here
-    dir[pos] = '\0';
-
-    Mkdir(dir, mode);
-    dir[pos] = '/';
+    Mkdir(dir.substr(0, pos), mode);
 
     ++pos;
   }
@@ -1112,9 +1137,44 @@ static bool SystemToolsParseRegistryKey(std::string const& key,
   return true;
 }
 
+#  ifdef CMAKE_WIN95
+static bool Win95RegistryKey(std::string const& key, HKEY& root,
+                             std::string& subkey, std::string& value)
+{
+  auto slash = key.find('\\');
+  if (slash == std::string::npos) {
+    return false;
+  }
+  auto prefix = key.substr(0, slash);
+  if (prefix == "HKEY_CURRENT_USER") {
+    root = HKEY_CURRENT_USER;
+  } else if (prefix == "HKEY_CURRENT_CONFIG") {
+    root = HKEY_CURRENT_CONFIG;
+  } else if (prefix == "HKEY_CLASSES_ROOT") {
+    root = HKEY_CLASSES_ROOT;
+  } else if (prefix == "HKEY_LOCAL_MACHINE") {
+    root = HKEY_LOCAL_MACHINE;
+  } else if (prefix == "HKEY_USERS") {
+    root = HKEY_USERS;
+  } else {
+    return false;
+  }
+  auto semicolon = key.find(';', slash + 1);
+  std::string sub = key.substr(slash + 1, semicolon - slash - 1);
+  std::string name =
+    semicolon == std::string::npos ? std::string{} : key.substr(semicolon + 1);
+  return Encoding::Win95ToAnsi(sub, subkey) &&
+    Encoding::Win95ToAnsi(name, value);
+}
+#  endif
+
 static DWORD SystemToolsMakeRegistryMode(DWORD mode,
                                          SystemTools::KeyWOW64 view)
 {
+#  ifdef CMAKE_WIN95
+  static_cast<void>(view);
+  return mode;
+#  else
   // only add the modes when on a system that supports Wow64.
   static FARPROC wow64p =
     GetProcAddress(GetModuleHandleW(L"kernel32"), "IsWow64Process");
@@ -1128,6 +1188,7 @@ static DWORD SystemToolsMakeRegistryMode(DWORD mode,
     return mode | KWSYS_ST_KEY_WOW64_64KEY;
   }
   return mode;
+#  endif
 }
 #endif
 
@@ -1136,6 +1197,41 @@ bool SystemTools::GetRegistrySubKeys(std::string const& key,
                                      std::vector<std::string>& subkeys,
                                      KeyWOW64 view)
 {
+#  ifdef CMAKE_WIN95
+  if (view == KeyWOW64_64) {
+    return false;
+  }
+  HKEY root, h;
+  std::string sub, value;
+  if (!Win95RegistryKey(key, root, sub, value) ||
+      RegOpenKeyExA(root, sub.c_str(), 0, KEY_READ, &h) != ERROR_SUCCESS) {
+    return false;
+  }
+  std::vector<std::string> names;
+  LONG status;
+  DWORD i = 0;
+  char name[1024];
+  for (;;) {
+    DWORD length = sizeof(name);
+    status =
+      RegEnumKeyExA(h, i++, name, &length, nullptr, nullptr, nullptr, nullptr);
+    if (status != ERROR_SUCCESS) {
+      break;
+    }
+    std::string utf8;
+    if (!Encoding::Win95ToUtf8(name, utf8)) {
+      RegCloseKey(h);
+      return false;
+    }
+    names.push_back(std::move(utf8));
+  }
+  RegCloseKey(h);
+  if (status != ERROR_NO_MORE_ITEMS) {
+    return false;
+  }
+  subkeys.insert(subkeys.end(), names.begin(), names.end());
+  return true;
+#  else
   HKEY primaryKey = HKEY_CURRENT_USER;
   std::wstring second;
   if (!SystemToolsParseRegistryKey(key, primaryKey, second, nullptr)) {
@@ -1161,6 +1257,7 @@ bool SystemTools::GetRegistrySubKeys(std::string const& key,
   }
 
   return true;
+#  endif
 }
 #else
 bool SystemTools::GetRegistrySubKeys(std::string const&,
@@ -1181,6 +1278,56 @@ bool SystemTools::GetRegistrySubKeys(std::string const&,
 bool SystemTools::ReadRegistryValue(std::string const& key, std::string& value,
                                     KeyWOW64 view)
 {
+#  ifdef CMAKE_WIN95
+  if (view == KeyWOW64_64) {
+    return false;
+  }
+  HKEY root, h;
+  std::string sub, name;
+  if (!Win95RegistryKey(key, root, sub, name) ||
+      RegOpenKeyExA(root, sub.c_str(), 0, KEY_READ, &h) != ERROR_SUCCESS) {
+    return false;
+  }
+  DWORD type = 0, size = 0;
+  LONG status =
+    RegQueryValueExA(h, name.c_str(), nullptr, &type, nullptr, &size);
+  if (status != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ)) {
+    RegCloseKey(h);
+    return false;
+  }
+  std::vector<char> data(static_cast<size_t>(size) + 1, '\0');
+  status = RegQueryValueExA(h, name.c_str(), nullptr, &type,
+                            reinterpret_cast<BYTE*>(data.data()), &size);
+  RegCloseKey(h);
+  if (status != ERROR_SUCCESS || size >= data.size() ||
+      (type != REG_SZ && type != REG_EXPAND_SZ)) {
+    return false;
+  }
+  data[size] = '\0';
+  if (memchr(data.data(), '\0', size) != data.data() + (size ? size - 1 : 0) &&
+      size != 0) {
+    return false;
+  }
+  std::string raw(data.data());
+  if (type == REG_EXPAND_SZ) {
+    DWORD n = ExpandEnvironmentStringsA(raw.c_str(), nullptr, 0);
+    if (!n) {
+      return false;
+    }
+    std::vector<char> expanded(n);
+    DWORD got = ExpandEnvironmentStringsA(raw.c_str(), expanded.data(), n);
+    if (!got || got > n) {
+      return false;
+    }
+    raw = expanded.data();
+  }
+  std::string result;
+  if (!Encoding::Win95ToUtf8(raw, result)) {
+    return false;
+  }
+  value = std::move(result);
+  return true;
+#  else
   bool valueset = false;
   HKEY primaryKey = HKEY_CURRENT_USER;
   std::wstring second;
@@ -1217,6 +1364,7 @@ bool SystemTools::ReadRegistryValue(std::string const& key, std::string& value,
   }
 
   return valueset;
+#  endif
 }
 #else
 bool SystemTools::ReadRegistryValue(std::string const&, std::string&, KeyWOW64)
@@ -1236,6 +1384,27 @@ bool SystemTools::ReadRegistryValue(std::string const&, std::string&, KeyWOW64)
 bool SystemTools::WriteRegistryValue(std::string const& key,
                                      std::string const& value, KeyWOW64 view)
 {
+#  ifdef CMAKE_WIN95
+  if (view == KeyWOW64_64) {
+    return false;
+  }
+  HKEY root, h;
+  std::string sub, name, data;
+  if (!Win95RegistryKey(key, root, sub, name) ||
+      !Encoding::Win95ToAnsi(value, data)) {
+    return false;
+  }
+  DWORD disposition;
+  if (RegCreateKeyExA(root, sub.c_str(), 0, nullptr, REG_OPTION_NON_VOLATILE,
+                      KEY_WRITE, nullptr, &h, &disposition) != ERROR_SUCCESS) {
+    return false;
+  }
+  LONG status = RegSetValueExA(h, name.c_str(), 0, REG_SZ,
+                               reinterpret_cast<BYTE const*>(data.c_str()),
+                               static_cast<DWORD>(data.size() + 1));
+  RegCloseKey(h);
+  return status == ERROR_SUCCESS;
+#  else
   HKEY primaryKey = HKEY_CURRENT_USER;
   std::wstring second;
   std::string valuename;
@@ -1261,6 +1430,7 @@ bool SystemTools::WriteRegistryValue(std::string const& key,
     return true;
   }
   return false;
+#  endif
 }
 #else
 bool SystemTools::WriteRegistryValue(std::string const&, std::string const&,
@@ -1280,6 +1450,20 @@ bool SystemTools::WriteRegistryValue(std::string const&, std::string const&,
 #if defined(_WIN32) && !defined(__CYGWIN__)
 bool SystemTools::DeleteRegistryValue(std::string const& key, KeyWOW64 view)
 {
+#  ifdef CMAKE_WIN95
+  if (view == KeyWOW64_64) {
+    return false;
+  }
+  HKEY root, h;
+  std::string sub, name;
+  if (!Win95RegistryKey(key, root, sub, name) ||
+      RegOpenKeyExA(root, sub.c_str(), 0, KEY_WRITE, &h) != ERROR_SUCCESS) {
+    return false;
+  }
+  LONG status = RegDeleteValueA(h, name.c_str());
+  RegCloseKey(h);
+  return status == ERROR_SUCCESS;
+#  else
   HKEY primaryKey = HKEY_CURRENT_USER;
   std::wstring second;
   std::string valuename;
@@ -1300,6 +1484,7 @@ bool SystemTools::DeleteRegistryValue(std::string const& key, KeyWOW64 view)
     }
   }
   return false;
+#  endif
 }
 #else
 bool SystemTools::DeleteRegistryValue(std::string const&, KeyWOW64)
@@ -1379,7 +1564,14 @@ bool SystemTools::GetFileId(std::string const& file, FileId& id)
 
 bool SystemTools::SameFile(std::string const& file1, std::string const& file2)
 {
-#ifdef _WIN32
+#if defined(_WIN32) && defined(CMAKE_WIN95)
+  std::string first;
+  std::string second;
+  return PathExists(file1) && PathExists(file2) &&
+    Encoding::Win95ToAnsi(GetRealPath(file1), first) &&
+    Encoding::Win95ToAnsi(GetRealPath(file2), second) &&
+    lstrcmpiA(first.c_str(), second.c_str()) == 0;
+#elif defined(_WIN32)
   HANDLE hFile1, hFile2;
 
   hFile1 =
@@ -1640,12 +1832,24 @@ Status SystemTools::Touch(std::string const& filename, bool create)
     }
   }
 #if defined(_WIN32) && !defined(__CYGWIN__)
+#  ifdef CMAKE_WIN95
+  std::string ansi;
+  if (!Encoding::Win95ToAnsi(filename, ansi)) {
+    return Status::Windows(ERROR_INVALID_NAME);
+  }
+  HANDLE h = CreateFileA(ansi.c_str(), GENERIC_WRITE, FILE_SHARE_WRITE,
+                         nullptr, OPEN_EXISTING, 0, nullptr);
+  if (h == INVALID_HANDLE_VALUE) {
+    return Status::Windows_GetLastError();
+  }
+#  else
   HANDLE h = CreateFileW(Encoding::ToWindowsExtendedPath(filename).c_str(),
                          FILE_WRITE_ATTRIBUTES, FILE_SHARE_WRITE, 0,
                          OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0);
   if (!h) {
     return Status::Windows_GetLastError();
   }
+#  endif
   FILETIME mtime;
   GetSystemTimeAsFileTime(&mtime);
   if (!SetFileTime(h, 0, 0, &mtime)) {
@@ -1717,12 +1921,10 @@ Status SystemTools::FileTimeCompare(std::string const& f1,
   // Windows version.  Get the modification time from extended file attributes.
   WIN32_FILE_ATTRIBUTE_DATA f1d;
   WIN32_FILE_ATTRIBUTE_DATA f2d;
-  if (!GetFileAttributesExW(Encoding::ToWindowsExtendedPath(f1).c_str(),
-                            GetFileExInfoStandard, &f1d)) {
+  if (!GetFileAttributeData(f1, f1d)) {
     return Status::Windows_GetLastError();
   }
-  if (!GetFileAttributesExW(Encoding::ToWindowsExtendedPath(f2).c_str(),
-                            GetFileExInfoStandard, &f2d)) {
+  if (!GetFileAttributeData(f2, f2d)) {
     return Status::Windows_GetLastError();
   }
 
@@ -2374,15 +2576,12 @@ bool SystemTools::FilesDiffer(std::string const& source,
 
 #if defined(_WIN32)
   WIN32_FILE_ATTRIBUTE_DATA statSource;
-  if (GetFileAttributesExW(Encoding::ToWindowsExtendedPath(source).c_str(),
-                           GetFileExInfoStandard, &statSource) == 0) {
+  if (!GetFileAttributeData(source, statSource)) {
     return true;
   }
 
   WIN32_FILE_ATTRIBUTE_DATA statDestination;
-  if (GetFileAttributesExW(
-        Encoding::ToWindowsExtendedPath(destination).c_str(),
-        GetFileExInfoStandard, &statDestination) == 0) {
+  if (!GetFileAttributeData(destination, statDestination)) {
     return true;
   }
 
@@ -2854,8 +3053,7 @@ unsigned long long SystemTools::FileLength(std::string const& filename)
   unsigned long long length = 0;
 #ifdef _WIN32
   WIN32_FILE_ATTRIBUTE_DATA fs;
-  if (GetFileAttributesExW(Encoding::ToWindowsExtendedPath(filename).c_str(),
-                           GetFileExInfoStandard, &fs) != 0) {
+  if (GetFileAttributeData(filename, fs)) {
     length = (static_cast<unsigned long long>(fs.nFileSizeHigh) << 32) +
       fs.nFileSizeLow;
   }
@@ -2885,8 +3083,7 @@ long int SystemTools::ModifiedTime(std::string const& filename)
   long int mt = 0;
 #ifdef _WIN32
   WIN32_FILE_ATTRIBUTE_DATA fs;
-  if (GetFileAttributesExW(Encoding::ToWindowsExtendedPath(filename).c_str(),
-                           GetFileExInfoStandard, &fs) != 0) {
+  if (GetFileAttributeData(filename, fs)) {
     mt = windows_filetime_to_posix_time(fs.ftLastWriteTime);
   }
 #else
@@ -2904,8 +3101,7 @@ long int SystemTools::CreationTime(std::string const& filename)
   long int ct = 0;
 #ifdef _WIN32
   WIN32_FILE_ATTRIBUTE_DATA fs;
-  if (GetFileAttributesExW(Encoding::ToWindowsExtendedPath(filename).c_str(),
-                           GetFileExInfoStandard, &fs) != 0) {
+  if (GetFileAttributeData(filename, fs)) {
     ct = windows_filetime_to_posix_time(fs.ftCreationTime);
   }
 #else
@@ -2925,7 +3121,34 @@ std::string SystemTools::GetLastSystemError()
 
 Status SystemTools::RemoveFile(std::string const& source)
 {
-#ifdef _WIN32
+#if defined(_WIN32) && defined(CMAKE_WIN95)
+  std::string ansi;
+  if (!Encoding::Win95ToAnsi(source, ansi)) {
+    return Status::Windows(ERROR_INVALID_NAME);
+  }
+  if (DeleteFileA(ansi.c_str())) {
+    return Status::Success();
+  }
+  DWORD error = GetLastError();
+  if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
+    return Status::Success();
+  }
+  if (error == ERROR_ACCESS_DENIED) {
+    DWORD attributes = GetFileAttributesA(ansi.c_str());
+    if (attributes != INVALID_FILE_ATTRIBUTES &&
+        !(attributes & FILE_ATTRIBUTE_DIRECTORY) &&
+        (attributes & FILE_ATTRIBUTE_READONLY) &&
+        SetFileAttributesA(ansi.c_str(),
+                           attributes & ~FILE_ATTRIBUTE_READONLY)) {
+      if (DeleteFileA(ansi.c_str())) {
+        return Status::Success();
+      }
+      SetFileAttributesA(ansi.c_str(), attributes);
+    }
+  }
+  SetLastError(error);
+  return Status::Windows(error);
+#elif defined(_WIN32)
   std::wstring const& ws = Encoding::ToWindowsExtendedPath(source);
   if (DeleteFileW(ws.c_str())) {
     return Status::Success();
@@ -4350,8 +4573,16 @@ Status SystemTools::GetPermissions(char const* file, mode_t& mode)
 Status SystemTools::GetPermissions(std::string const& file, mode_t& mode)
 {
 #if defined(_WIN32)
+#  ifdef CMAKE_WIN95
+  std::string ansi;
+  if (!Encoding::Win95ToAnsi(file, ansi)) {
+    return Status::POSIX_errno();
+  }
+  DWORD attr = GetFileAttributesA(ansi.c_str());
+#  else
   DWORD attr =
     GetFileAttributesW(Encoding::ToWindowsExtendedPath(file).c_str());
+#  endif
   if (attr == INVALID_FILE_ATTRIBUTES) {
     return Status::Windows_GetLastError();
   }
@@ -4403,14 +4634,30 @@ Status SystemTools::SetPermissions(std::string const& file, mode_t mode,
     umask(currentMask);
     mode &= ~currentMask;
   }
-#ifdef _WIN32
-  if (_wchmod(Encoding::ToWindowsExtendedPath(file).c_str(), mode) < 0)
+#if defined(_WIN32) && defined(CMAKE_WIN95)
+  std::string ansi;
+  if (!Encoding::Win95ToAnsi(file, ansi)) {
+    return Status::POSIX_errno();
+  }
+  DWORD attributes = GetFileAttributesA(ansi.c_str());
+  if (attributes == INVALID_FILE_ATTRIBUTES) {
+    return Status::Windows_GetLastError();
+  }
+  DWORD updated = mode & _S_IWRITE ? attributes & ~FILE_ATTRIBUTE_READONLY
+                                   : attributes | FILE_ATTRIBUTE_READONLY;
+  if (updated != attributes && !SetFileAttributesA(ansi.c_str(), updated)) {
+    return Status::Windows_GetLastError();
+  }
 #else
+#  ifdef _WIN32
+  if (_wchmod(Encoding::ToWindowsExtendedPath(file).c_str(), mode) < 0)
+#  else
   if (chmod(file.c_str(), mode) < 0)
-#endif
+#  endif
   {
     return Status::POSIX_errno();
   }
+#endif
 
   return Status::Success();
 }
@@ -4474,7 +4721,11 @@ std::string SystemTools::GetOperatingSystemNameAndVersion()
   BOOL bOsVersionInfoEx;
 
   ZeroMemory(&osvi, sizeof(osvi));
+#  ifdef CMAKE_WIN95
+  osvi.dwOSVersionInfoSize = sizeof(OSVERSIONINFOA);
+#  else
   osvi.dwOSVersionInfoSize = sizeof(osvi);
+#  endif
 
 #  ifdef KWSYS_WINDOWS_DEPRECATED_GetVersionEx
 #    pragma warning(push)
@@ -4500,6 +4751,7 @@ std::string SystemTools::GetOperatingSystemNameAndVersion()
 #  endif
 
   switch (osvi.dwPlatformId) {
+#  ifndef CMAKE_WIN95
       // Test for the Windows NT product family.
 
     case VER_PLATFORM_WIN32_NT:
@@ -4699,6 +4951,8 @@ std::string SystemTools::GetOperatingSystemNameAndVersion()
       }
 
       break;
+
+#  endif
 
       // Test for the Windows 95 product family.
 

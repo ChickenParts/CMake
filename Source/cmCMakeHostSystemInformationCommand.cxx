@@ -38,10 +38,12 @@
 
 #ifdef _WIN32
 #  include "cmAlgorithms.h"
-#  include "cmGlobalGenerator.h"
-#  include "cmGlobalVisualStudio10Generator.h"
-#  include "cmGlobalVisualStudioVersionedGenerator.h"
-#  include "cmVSSetupHelper.h"
+#  ifndef CMAKE_WIN95
+#    include "cmGlobalGenerator.h"
+#    include "cmGlobalVisualStudio10Generator.h"
+#    include "cmGlobalVisualStudioVersionedGenerator.h"
+#    include "cmVSSetupHelper.h"
+#  endif
 #endif
 
 namespace {
@@ -600,6 +602,7 @@ std::string FallbackMSYSTEM_PREFIX(cm::string_view msystem)
 cm::optional<std::string> GetWindowsValue(cmExecutionStatus& status,
                                           std::string const& key)
 {
+#  ifndef CMAKE_WIN95
   auto* const gg = status.GetMakefile().GetGlobalGenerator();
   for (auto vs : { 15, 16, 17, 18 }) {
     if (key == cmStrCat("VS_"_s, vs, "_DIR"_s)) {
@@ -628,6 +631,9 @@ cm::optional<std::string> GetWindowsValue(cmExecutionStatus& status,
       static_cast<cmGlobalVisualStudio10Generator*>(gg);
     return vs10gen->FindMSBuildCommandEarly(&status.GetMakefile());
   }
+#  else
+  (void)status;
+#  endif
 
   if (key == "MSYSTEM_PREFIX") {
     // MSYSTEM_PREFIX is meaningful only under a MSYSTEM environment.

@@ -39,7 +39,7 @@
 #include "cmVersion.h"
 #include "cmake.h"
 
-#if defined(_WIN32)
+#if defined(_WIN32) && !defined(CMAKE_WIN95)
 #  include <future>
 
 #  include <objbase.h>
@@ -2232,7 +2232,7 @@ bool cmGlobalFastbuildGenerator::Open(std::string const& bindir,
                                       std::string const& projectName,
                                       bool dryRun)
 {
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(CMAKE_WIN95)
   std::string sln =
     cmStrCat(bindir, "/VisualStudio/"_s, projectName, ".sln"_s);
 
