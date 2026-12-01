@@ -20,6 +20,8 @@
 #endif
 
 #include <algorithm>
+#include <cerrno>
+#include <climits>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -33,7 +35,7 @@
 #  include <windows.h>
 #endif
 
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(CMAKE_WIN95)
 namespace {
 // Split a command line into arguments using the same rules as
 // CommandLineToArgvW, which is in shell32.dll.  Loading shell32.dll
@@ -116,12 +118,182 @@ std::vector<std::wstring> SplitCommandLine(wchar_t const* p)
 }
 #endif
 
+#if defined(_WIN32) && defined(CMAKE_WIN95)
+// Win95 NLS does not implement CP_UTF8. Decode strictly into UTF-16, then
+// use CP_ACP with a checked round trip to reject default/best-fit mappings.
+static bool Win95Utf8Decode(std::string const& input, std::wstring& out)
+{
+  for (size_t i = 0; i < input.size();) {
+    unsigned char c = static_cast<unsigned char>(input[i++]);
+    unsigned int cp;
+    unsigned int n;
+    unsigned int min;
+    if (c < 0x80) {
+      cp = c;
+      n = 0;
+      min = 0;
+    } else if (c >= 0xc2 && c <= 0xdf) {
+      cp = c & 31;
+      n = 1;
+      min = 0x80;
+    } else if (c >= 0xe0 && c <= 0xef) {
+      cp = c & 15;
+      n = 2;
+      min = 0x800;
+    } else if (c >= 0xf0 && c <= 0xf4) {
+      cp = c & 7;
+      n = 3;
+      min = 0x10000;
+    } else {
+      return false;
+    }
+    if (input.size() - i < n) {
+      return false;
+    }
+    while (n--) {
+      unsigned char t = static_cast<unsigned char>(input[i++]);
+      if ((t & 0xc0) != 0x80) {
+        return false;
+      }
+      cp = (cp << 6) | (t & 63);
+    }
+    if (!cp || cp < min || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+      return false;
+    }
+    if (cp < 0x10000) {
+      out.push_back(static_cast<wchar_t>(cp));
+    } else {
+      cp -= 0x10000;
+      out.push_back(static_cast<wchar_t>(0xd800 + (cp >> 10)));
+      out.push_back(static_cast<wchar_t>(0xdc00 + (cp & 1023)));
+    }
+  }
+  return true;
+}
+static bool Win95Utf8Encode(std::wstring const& wide, std::string& out)
+{
+  for (size_t i = 0; i < wide.size(); ++i) {
+    unsigned int cp = static_cast<unsigned short>(wide[i]);
+    if (!cp) {
+      return false;
+    }
+    if (cp >= 0xd800 && cp <= 0xdbff) {
+      if (++i == wide.size()) {
+        return false;
+      }
+      unsigned int low = static_cast<unsigned short>(wide[i]);
+      if (low < 0xdc00 || low > 0xdfff) {
+        return false;
+      }
+      cp = 0x10000 + ((cp - 0xd800) << 10) + low - 0xdc00;
+    } else if (cp >= 0xdc00 && cp <= 0xdfff) {
+      return false;
+    }
+    if (cp < 0x80) {
+      out.push_back(static_cast<char>(cp));
+    } else if (cp < 0x800) {
+      out.push_back(static_cast<char>(0xc0 | (cp >> 6)));
+      out.push_back(static_cast<char>(0x80 | (cp & 63)));
+    } else if (cp < 0x10000) {
+      out.push_back(static_cast<char>(0xe0 | (cp >> 12)));
+      out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 63)));
+      out.push_back(static_cast<char>(0x80 | (cp & 63)));
+    } else {
+      out.push_back(static_cast<char>(0xf0 | (cp >> 18)));
+      out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 63)));
+      out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 63)));
+      out.push_back(static_cast<char>(0x80 | (cp & 63)));
+    }
+  }
+  return true;
+}
+static bool Win95AcpDecode(std::string const& s, std::wstring& w)
+{
+  int n = MultiByteToWideChar(CP_ACP, 0, s.data(), static_cast<int>(s.size()),
+                              nullptr, 0);
+  if (!n) {
+    return false;
+  }
+  w.resize(n);
+  return MultiByteToWideChar(CP_ACP, 0, s.data(), static_cast<int>(s.size()),
+                             &w[0], n) == n;
+}
+static bool Win95AcpEncode(std::wstring const& w, std::string& s)
+{
+  BOOL used = FALSE;
+  int n = WideCharToMultiByte(CP_ACP, 0, w.data(), static_cast<int>(w.size()),
+                              nullptr, 0, nullptr, &used);
+  if (!n || used) {
+    return false;
+  }
+  s.resize(n);
+  used = FALSE;
+  return WideCharToMultiByte(CP_ACP, 0, w.data(), static_cast<int>(w.size()),
+                             &s[0], n, nullptr, &used) == n &&
+    !used;
+}
+static bool Win95Convert(std::string const& input, bool toAnsi,
+                         std::string& output)
+{
+  output.clear();
+  if (input.empty()) {
+    return true;
+  }
+  if (input.size() > INT_MAX || input.find('\0') != std::string::npos) {
+    errno = EINVAL;
+    return false;
+  }
+  std::wstring wide, check;
+  std::string result, original;
+  bool ok =
+    toAnsi ? Win95Utf8Decode(input, wide) : Win95AcpDecode(input, wide);
+  if (ok) {
+    ok = toAnsi ? Win95AcpEncode(wide, result) : Win95Utf8Encode(wide, result);
+  }
+  if (ok) {
+    ok =
+      toAnsi ? Win95AcpDecode(result, check) : Win95Utf8Decode(result, check);
+  }
+  if (ok) {
+    ok = toAnsi ? Win95Utf8Encode(wide, original)
+                : Win95AcpEncode(wide, original);
+  }
+  if (!ok || check != wide || original != input) {
+    errno = EINVAL;
+    return false;
+  }
+  output.swap(result);
+  return true;
+}
+#endif
+
 namespace KWSYS_NAMESPACE {
+
+#if defined(_WIN32) && defined(CMAKE_WIN95)
+bool Encoding::Win95ToAnsi(std::string const& s, std::string& out)
+{
+  return Win95Convert(s, true, out);
+}
+bool Encoding::Win95ToUtf8(std::string const& s, std::string& out)
+{
+  return Win95Convert(s, false, out);
+}
+#endif
 
 Encoding::CommandLineArguments Encoding::CommandLineArguments::Main(
   int argc, char const* const* argv)
 {
-#ifdef _WIN32
+#if defined(_WIN32) && defined(CMAKE_WIN95)
+  std::vector<std::string> utf8(argc);
+  std::vector<char const*> args(argc);
+  for (int i = 0; i < argc; ++i) {
+    if (!argv[i] || !Encoding::Win95ToUtf8(argv[i], utf8[i])) {
+      std::abort();
+    }
+    args[i] = utf8[i].c_str();
+  }
+  return CommandLineArguments(argc, args.data());
+#elif defined(_WIN32)
   (void)argc;
   (void)argv;
 

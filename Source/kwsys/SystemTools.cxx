@@ -294,25 +294,65 @@ static time_t windows_filetime_to_posix_time(const FILETIME& ft)
 
 #ifdef KWSYS_WINDOWS_DIRS
 #  include <wctype.h>
+#  ifdef CMAKE_WIN95
+// The legacy CRT exports _stat with 32-bit timestamps, while MinGW's
+// headers map that spelling to a newer fixed-width entry point.
+#    undef _stat
+extern "C"
+  __declspec(dllimport) int __cdecl _stat(char const*, struct _stat32*);
+static_assert(sizeof(struct _stat32) == 36, "legacy _stat size");
+static_assert(offsetof(struct _stat32, st_rdev) == 16, "legacy _stat rdev");
+static_assert(offsetof(struct _stat32, st_size) == 20,
+              "legacy _stat size field");
+static_assert(offsetof(struct _stat32, st_atime) == 24, "legacy _stat time");
+#  endif
 #  ifdef _MSC_VER
 typedef KWSYS_NAMESPACE::SystemTools::mode_t mode_t;
 #  endif
 
 static inline int Mkdir(std::string const& dir, mode_t const* mode)
 {
+#  ifdef CMAKE_WIN95
+  std::string ansi;
+  int ret = KWSYS_NAMESPACE::Encoding::Win95ToAnsi(dir, ansi)
+    ? _mkdir(ansi.c_str())
+    : -1;
+#  else
   int ret =
     _wmkdir(KWSYS_NAMESPACE::Encoding::ToWindowsExtendedPath(dir).c_str());
+#  endif
   if (ret == 0 && mode)
     KWSYS_NAMESPACE::SystemTools::SetPermissions(dir, *mode);
   return ret;
 }
 static inline int Rmdir(std::string const& dir)
 {
+#  ifdef CMAKE_WIN95
+  std::string ansi;
+  return KWSYS_NAMESPACE::Encoding::Win95ToAnsi(dir, ansi)
+    ? _rmdir(ansi.c_str())
+    : -1;
+#  else
   return _wrmdir(
     KWSYS_NAMESPACE::Encoding::ToWindowsExtendedPath(dir).c_str());
+#  endif
 }
 static inline char const* Getcwd(char* buf, unsigned int len)
 {
+#  ifdef CMAKE_WIN95
+  std::vector<char> ansi(len);
+  std::string utf8;
+  if (!_getcwd(ansi.data(), len) ||
+      !KWSYS_NAMESPACE::Encoding::Win95ToUtf8(ansi.data(), utf8) ||
+      utf8.size() >= len) {
+    return nullptr;
+  }
+  memcpy(buf, utf8.c_str(), utf8.size() + 1);
+  if (utf8.size() > 1 && buf[1] == ':') {
+    buf[0] = kwsysString_toupper(buf[0]);
+  }
+  return buf;
+#  else
   std::vector<wchar_t> w_buf(len);
   if (_wgetcwd(&w_buf[0], len)) {
     size_t nlen = kwsysEncoding_wcstombs(buf, &w_buf[0], len);
@@ -328,18 +368,42 @@ static inline char const* Getcwd(char* buf, unsigned int len)
     }
   }
   return 0;
+#  endif
 }
 static inline int Chdir(std::string const& dir)
 {
   // We cannot use ToWindowsExtendedPath here because that causes a
   // UNC path to be recorded as the process working directory, and
   // can break child processes.
+#  ifdef CMAKE_WIN95
+  std::string ansi;
+  return KWSYS_NAMESPACE::Encoding::Win95ToAnsi(dir, ansi)
+    ? _chdir(ansi.c_str())
+    : -1;
+#  else
   return _wchdir(KWSYS_NAMESPACE::Encoding::ToWide(dir).c_str());
+#  endif
 }
 static inline void Realpath(std::string const& path,
                             std::string& resolved_path,
                             std::string* errorMessage = nullptr)
 {
+#  ifdef CMAKE_WIN95
+  char fullpath[MAX_PATH];
+  std::string ansi;
+  DWORD bufferLen = KWSYS_NAMESPACE::Encoding::Win95ToAnsi(path, ansi)
+    ? GetFullPathNameA(ansi.c_str(), MAX_PATH, fullpath, nullptr)
+    : 0;
+  if (bufferLen && bufferLen < MAX_PATH &&
+      KWSYS_NAMESPACE::Encoding::Win95ToUtf8(fullpath, resolved_path)) {
+    KWSYS_NAMESPACE::SystemTools::ConvertToUnixSlashes(resolved_path);
+  } else {
+    resolved_path.clear();
+    if (errorMessage) {
+      *errorMessage = "Cannot resolve ANSI path.";
+    }
+  }
+#  else
   std::wstring tmp = KWSYS_NAMESPACE::Encoding::ToWide(path);
   wchar_t fullpath[MAX_PATH];
   DWORD bufferLen = GetFullPathNameW(
@@ -367,6 +431,7 @@ static inline void Realpath(std::string const& path,
   } else {
     resolved_path = path;
   }
+#  endif
 }
 #else
 #  include <sys/types.h>
@@ -593,7 +658,27 @@ char const* SystemTools::GetEnv(std::string const& key)
 
 bool SystemTools::GetEnv(char const* key, std::string& result)
 {
-#if defined(_WIN32)
+#if defined(_WIN32) && defined(CMAKE_WIN95)
+  std::string ansi;
+  if (!Encoding::Win95ToAnsi(key, ansi)) {
+    return false;
+  }
+  char stackBuf[256];
+  std::vector<char> heapBuf;
+  DWORD capacity = sizeof(stackBuf);
+  char* buffer = stackBuf;
+  for (;;) {
+    SetLastError(ERROR_SUCCESS);
+    DWORD length = GetEnvironmentVariableA(ansi.c_str(), buffer, capacity);
+    if (length < capacity) {
+      return (length != 0 || GetLastError() == ERROR_SUCCESS) &&
+        Encoding::Win95ToUtf8(std::string(buffer, length), result);
+    }
+    heapBuf.resize(length);
+    capacity = length;
+    buffer = heapBuf.data();
+  }
+#elif defined(_WIN32)
   std::wstring const wKey = Encoding::ToWide(key);
   std::vector<wchar_t> heapBuf;
   wchar_t stackBuf[256];
@@ -627,7 +712,10 @@ bool SystemTools::GetEnv(std::string const& key, std::string& result)
 
 bool SystemTools::HasEnv(char const* key)
 {
-#if defined(_WIN32)
+#if defined(_WIN32) && defined(CMAKE_WIN95)
+  std::string value;
+  return SystemTools::GetEnv(key, value);
+#elif defined(_WIN32)
   std::wstring const wKey = Encoding::ToWide(key);
   DWORD r = GetEnvironmentVariableW(wKey.c_str(), nullptr, 0);
   return !(r == 0 && GetLastError() == ERROR_ENVVAR_NOT_FOUND);
@@ -679,11 +767,18 @@ static int kwsysUnPutEnv(std::string const& env)
 
 static int kwsysUnPutEnv(std::string const& env)
 {
+#  ifdef CMAKE_WIN95
+  std::string ansi;
+  return Encoding::Win95ToAnsi(env.substr(0, env.find('=')) + '=', ansi)
+    ? _putenv(ansi.c_str())
+    : -1;
+#  else
   std::wstring wEnv = Encoding::ToWide(env);
   size_t const pos = wEnv.find('=');
   size_t const len = pos == std::string::npos ? wEnv.size() : pos;
   wEnv.resize(len + 1, L'=');
   return _wputenv(wEnv.c_str());
+#  endif
 }
 
 #else
@@ -722,6 +817,24 @@ bool SystemTools::PutEnv(std::string const& env)
   } else {
     return kwsysUnPutEnv(env) == 0;
   }
+}
+
+bool SystemTools::UnPutEnv(std::string const& env)
+{
+  return kwsysUnPutEnv(env) == 0;
+}
+
+#elif defined(_WIN32) && defined(CMAKE_WIN95)
+
+bool SystemTools::PutEnv(std::string const& env)
+{
+  auto const eq = env.find('=');
+  if (eq == std::string::npos) {
+    return SystemTools::UnPutEnv(env);
+  }
+  std::string ansi;
+  // On Win95 both _putenv and the Win32 API remove a variable on NAME=.
+  return Encoding::Win95ToAnsi(env, ansi) && _putenv(ansi.c_str()) == 0;
 }
 
 bool SystemTools::UnPutEnv(std::string const& env)
@@ -825,12 +938,23 @@ char const* SystemTools::GetExecutableExtension()
 FILE* SystemTools::Fopen(std::string const& file, char const* mode)
 {
 #ifdef _WIN32
+#  ifdef CMAKE_WIN95
+  std::string ansi;
+  if (!KWSYS_NAMESPACE::Encoding::Win95ToAnsi(file, ansi)) {
+    return nullptr;
+  }
+  std::string trimmedMode(mode);
+  trimmedMode.erase(std::remove(trimmedMode.begin(), trimmedMode.end(), 'e'),
+                    trimmedMode.end());
+  return fopen(ansi.c_str(), trimmedMode.c_str());
+#  else
   // Remove any 'e', which is supported on UNIX, but not Windows.
   std::wstring trimmedMode = Encoding::ToWide(mode);
   trimmedMode.erase(std::remove(trimmedMode.begin(), trimmedMode.end(), L'e'),
                     trimmedMode.end());
   return _wfopen(Encoding::ToWindowsExtendedPath(file).c_str(),
                  trimmedMode.c_str());
+#  endif
 #else
   return fopen(file.c_str(), mode);
 #endif
@@ -1307,8 +1431,14 @@ bool SystemTools::PathExists(std::string const& path)
     return false;
   }
 #if defined(_WIN32)
+#  ifdef CMAKE_WIN95
+  std::string ansi;
+  return KWSYS_NAMESPACE::Encoding::Win95ToAnsi(path, ansi) &&
+    GetFileAttributesA(ansi.c_str()) != INVALID_FILE_ATTRIBUTES;
+#  else
   return (GetFileAttributesW(Encoding::ToWindowsExtendedPath(path).c_str()) !=
           INVALID_FILE_ATTRIBUTES);
+#  endif
 #else
   struct stat st;
   return lstat(path.c_str(), &st) == 0;
@@ -1329,6 +1459,11 @@ bool SystemTools::FileExists(std::string const& filename)
     return false;
   }
 #if defined(_WIN32)
+#  ifdef CMAKE_WIN95
+  std::string ansi;
+  return KWSYS_NAMESPACE::Encoding::Win95ToAnsi(filename, ansi) &&
+    GetFileAttributesA(ansi.c_str()) != INVALID_FILE_ATTRIBUTES;
+#  else
   std::wstring const path = Encoding::ToWindowsExtendedPath(filename);
   DWORD attr = GetFileAttributesW(path.c_str());
   if (attr == INVALID_FILE_ATTRIBUTES) {
@@ -1376,6 +1511,7 @@ bool SystemTools::FileExists(std::string const& filename)
   }
 
   return true;
+#  endif
 #else
 // SCO OpenServer 5.0.7/3.2's command has 711 permission.
 #  if defined(_SCO_DS)
@@ -1427,8 +1563,14 @@ bool SystemTools::TestFileAccess(std::string const& filename,
     permissions &= ~TEST_FILE_EXECUTE;
     permissions |= TEST_FILE_READ;
   }
+#  ifdef CMAKE_WIN95
+  std::string ansi;
+  return KWSYS_NAMESPACE::Encoding::Win95ToAnsi(filename, ansi) &&
+    _access(ansi.c_str(), permissions) == 0;
+#  else
   return _waccess(Encoding::ToWindowsExtendedPath(filename).c_str(),
                   permissions) == 0;
+#  endif
 #else
   return access(filename.c_str(), permissions) == 0;
 #endif
@@ -1453,8 +1595,31 @@ int SystemTools::Stat(std::string const& path, SystemTools::Stat_t* buf)
   // Ideally we should use Encoding::ToWindowsExtendedPath to support
   // long paths, but _wstat64 rejects paths with '?' in them, thinking
   // they are wildcards.
+#  ifdef CMAKE_WIN95
+  std::string ansi;
+  if (!KWSYS_NAMESPACE::Encoding::Win95ToAnsi(path, ansi)) {
+    return -1;
+  }
+  struct _stat32 legacy;
+  if (_stat(ansi.c_str(), &legacy) != 0) {
+    return -1;
+  }
+  buf->st_dev = legacy.st_dev;
+  buf->st_ino = legacy.st_ino;
+  buf->st_mode = legacy.st_mode;
+  buf->st_nlink = legacy.st_nlink;
+  buf->st_uid = legacy.st_uid;
+  buf->st_gid = legacy.st_gid;
+  buf->st_rdev = legacy.st_rdev;
+  buf->st_size = legacy.st_size;
+  buf->st_atime = legacy.st_atime;
+  buf->st_mtime = legacy.st_mtime;
+  buf->st_ctime = legacy.st_ctime;
+  return 0;
+#  else
   std::wstring const& wpath = Encoding::ToWide(path);
   return _wstat64(wpath.c_str(), buf);
+#  endif
 #else
   return stat(path.c_str(), buf);
 #endif
@@ -3053,8 +3218,15 @@ bool SystemTools::FileIsDirectory(std::string const& inName)
 
 // Now check the file node type.
 #if defined(_WIN32)
+#  ifdef CMAKE_WIN95
+  std::string ansi;
+  DWORD attr = KWSYS_NAMESPACE::Encoding::Win95ToAnsi(name, ansi)
+    ? GetFileAttributesA(ansi.c_str())
+    : INVALID_FILE_ATTRIBUTES;
+#  else
   DWORD attr =
     GetFileAttributesW(Encoding::ToWindowsExtendedPath(name).c_str());
+#  endif
   return (attr != INVALID_FILE_ATTRIBUTES) &&
     (attr & FILE_ATTRIBUTE_DIRECTORY);
 #else
@@ -3074,8 +3246,15 @@ bool SystemTools::FileIsExecutable(std::string const& inName)
   char local_buffer[KWSYS_SYSTEMTOOLS_MAXPATH];
   std::string string_buffer;
   auto const name = RemoveTrailingSlashes(inName, local_buffer, string_buffer);
+#  ifdef CMAKE_WIN95
+  std::string ansi;
+  auto const attr = KWSYS_NAMESPACE::Encoding::Win95ToAnsi(name, ansi)
+    ? GetFileAttributesA(ansi.c_str())
+    : INVALID_FILE_ATTRIBUTES;
+#  else
   auto const attr =
     GetFileAttributesW(Encoding::ToWindowsExtendedPath(name).c_str());
+#  endif
 
   // On Windows any file that exists and is not a directory is considered
   // readable and therefore also executable:

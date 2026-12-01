@@ -15,15 +15,15 @@
 #endif
 
 namespace @KWSYS_NAMESPACE@ {
-#if defined(_WIN32) &&                                                        \
-  (defined(_MSC_VER) || @KWSYS_NAMESPACE@_CXX_HAS_EXT_STDIO_FILEBUF_H)
-#  if defined(_NOEXCEPT)
-#    define @KWSYS_NAMESPACE@_FStream_NOEXCEPT _NOEXCEPT
-#  else
-#    define @KWSYS_NAMESPACE@_FStream_NOEXCEPT
-#  endif
+#  if defined(_WIN32) && !defined(CMAKE_WIN95) &&                             \
+    (defined(_MSC_VER) || @KWSYS_NAMESPACE@_CXX_HAS_EXT_STDIO_FILEBUF_H)
+#    if defined(_NOEXCEPT)
+#      define @KWSYS_NAMESPACE@_FStream_NOEXCEPT _NOEXCEPT
+#    else
+#      define @KWSYS_NAMESPACE@_FStream_NOEXCEPT
+#    endif
 
-#  if defined(_MSC_VER)
+#    if defined(_MSC_VER)
 
 template <typename CharType, typename Traits>
 class basic_filebuf : public std::basic_filebuf<CharType, Traits>
@@ -298,11 +298,83 @@ typedef basic_ifstream<char> ifstream;
 typedef basic_ofstream<char> ofstream;
 
 #  undef @KWSYS_NAMESPACE@_FStream_NOEXCEPT
-#else
+#  elif defined(_WIN32) && defined(CMAKE_WIN95)
+  // libc++ lacks the GNU FILE-backed buffer and its narrow filebuf takes the
+  // system code page. Convert the UTF-8 path before calling the standard
+  // stream.
+  template <typename Stream>
+  class win95_stream : public Stream{ public : win95_stream() = default;
+explicit win95_stream(
+  std::string const& name,
+  std::ios_base::openmode mode = std::ios_base::openmode(0))
+{
+  this->open(name, mode);
+}
+void open(std::string const& name,
+          std::ios_base::openmode mode = std::ios_base::openmode(0))
+{
+  std::string ansi;
+  if (!Encoding::Win95ToAnsi(name, ansi)) {
+    this->setstate(std::ios_base::failbit);
+    return;
+  }
+  Stream::open(ansi.c_str(), mode);
+}
+}
+;
+class ifstream : public win95_stream<std::ifstream>
+{
+public:
+  ifstream() = default;
+  explicit ifstream(std::string const& name,
+                    std::ios_base::openmode mode = std::ios_base::in)
+    : win95_stream(name, mode | std::ios_base::in)
+  {
+  }
+  void open(std::string const& name,
+            std::ios_base::openmode mode = std::ios_base::in)
+  {
+    win95_stream::open(name, mode | std::ios_base::in);
+  }
+};
+class ofstream : public win95_stream<std::ofstream>
+{
+public:
+  ofstream() = default;
+  explicit ofstream(std::string const& name,
+                    std::ios_base::openmode mode = std::ios_base::out)
+    : win95_stream(name, mode | std::ios_base::out)
+  {
+  }
+  void open(std::string const& name,
+            std::ios_base::openmode mode = std::ios_base::out)
+  {
+    win95_stream::open(name, mode | std::ios_base::out);
+  }
+};
+class fstream : public win95_stream<std::fstream>
+{
+public:
+  fstream() = default;
+  explicit fstream(std::string const& name,
+                   std::ios_base::openmode mode = std::ios_base::in |
+                     std::ios_base::out)
+    : win95_stream(name, mode)
+  {
+  }
+  void open(std::string const& name,
+            std::ios_base::openmode mode = std::ios_base::in |
+              std::ios_base::out)
+  {
+    win95_stream::open(name, mode);
+  }
+};
+#  else
 using std::fstream;
 using std::ofstream;
 using std::ifstream;
-#endif
+
+#  endif
 
 namespace FStream {
 enum BOM

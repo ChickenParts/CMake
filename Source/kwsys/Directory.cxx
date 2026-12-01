@@ -17,6 +17,8 @@
 #  include "Encoding.hxx.in"
 #endif
 
+#include <cerrno>
+#include <climits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -43,12 +45,20 @@ public:
   {
     std::string Name;
 #if defined(_WIN32) && !defined(__CYGWIN__)
+#  ifdef CMAKE_WIN95
+    WIN32_FIND_DATAA FindData;
+#  else
     WIN32_FIND_DATAW FindData;
+#  endif
 #endif
     FileData(std::string name
 #if defined(_WIN32) && !defined(__CYGWIN__)
              ,
+#  ifdef CMAKE_WIN95
+             WIN32_FIND_DATAA data
+#  else
              WIN32_FIND_DATAW data
+#  endif
 #endif
              )
       : Name(std::move(name))
@@ -127,9 +137,14 @@ bool Directory::FileIsSymlink(std::size_t i) const
 {
   std::string const& path = this->GetFilePath(i);
 #if defined(_WIN32) && !defined(__CYGWIN__)
+#  ifdef CMAKE_WIN95
+  static_cast<void>(path);
+  return false;
+#  else
   auto const& data = this->Internal->Files[i].FindData;
   return kwsys::SystemTools::FileIsSymlinkWithAttr(
     Encoding::ToWindowsExtendedPath(path), data.dwFileAttributes);
+#  endif
 #else
   return kwsys::SystemTools::FileIsSymlink(path);
 #endif
@@ -176,11 +191,24 @@ Status Directory::Load(std::string const& name, std::string* errorMessage)
       snprintf(buf, bufLength, "%s/*", name.c_str());
     }
   }
+#  ifdef CMAKE_WIN95
+  WIN32_FIND_DATAA data;
+  std::string ansi;
+  if (!Encoding::Win95ToAnsi(buf, ansi)) {
+    delete[] buf;
+    return Status::POSIX(EINVAL);
+  }
+#  else
   WIN32_FIND_DATAW data; // data of current file
+#  endif
 
   // Now put them into the file array
+#  ifdef CMAKE_WIN95
+  srchHandle = FindFirstFileA(ansi.c_str(), &data);
+#  else
   srchHandle =
     FindFirstFileW(Encoding::ToWindowsExtendedPath(buf).c_str(), &data);
+#  endif
   delete[] buf;
 
   if (srchHandle == INVALID_HANDLE_VALUE) {
@@ -193,9 +221,20 @@ Status Directory::Load(std::string const& name, std::string* errorMessage)
 
   // Loop through names
   do {
+#  ifdef CMAKE_WIN95
+    std::string utf8;
+    if (!Encoding::Win95ToUtf8(data.cFileName, utf8)) {
+      FindClose(srchHandle);
+      this->Clear();
+      return Status::POSIX(EINVAL);
+    }
+    this->Internal->Files.emplace_back(std::move(utf8), data);
+  } while (FindNextFileA(srchHandle, &data));
+#  else
     this->Internal->Files.emplace_back(Encoding::ToNarrow(data.cFileName),
                                        data);
   } while (FindNextFileW(srchHandle, &data));
+#  endif
   this->Internal->Path = name;
   if (!FindClose(srchHandle)) {
     Status status = Status::Windows_GetLastError();
@@ -223,10 +262,23 @@ unsigned long Directory::GetNumberOfFilesInDirectory(std::string const& name,
     buf = new char[n + 2 + 1];
     snprintf(buf, bufLength, "%s/*", name.c_str());
   }
+#  ifdef CMAKE_WIN95
+  WIN32_FIND_DATAA data;
+  std::string ansi;
+  if (!Encoding::Win95ToAnsi(buf, ansi)) {
+    delete[] buf;
+    return 0;
+  }
+#  else
   WIN32_FIND_DATAW data; // data of current file
+#  endif
 
   // Now put them into the file array
+#  ifdef CMAKE_WIN95
+  srchHandle = FindFirstFileA(ansi.c_str(), &data);
+#  else
   srchHandle = FindFirstFileW(Encoding::ToWide(buf).c_str(), &data);
+#  endif
   delete[] buf;
 
   if (srchHandle == INVALID_HANDLE_VALUE) {
@@ -251,7 +303,11 @@ unsigned long Directory::GetNumberOfFilesInDirectory(std::string const& name,
   unsigned long count = 0;
   do {
     count++;
+#  ifdef CMAKE_WIN95
+  } while (FindNextFileA(srchHandle, &data));
+#  else
   } while (FindNextFileW(srchHandle, &data));
+#  endif
   FindClose(srchHandle);
   return count;
 }

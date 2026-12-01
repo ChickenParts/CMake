@@ -57,7 +57,13 @@ public:
   static std::string ToNarrow(std::wstring const& str);
   static std::string ToNarrow(wchar_t const* str);
 
-#if defined(_WIN32)
+#  if defined(_WIN32) && defined(CMAKE_WIN95)
+  // Convert at ANSI API boundaries; reject invalid or lossy conversions.
+  static bool Win95ToAnsi(std::string const&, std::string&);
+  static bool Win95ToUtf8(std::string const&, std::string&);
+#  endif
+
+#  if defined(_WIN32)
   /**
    * Convert the path to an extended length path to avoid MAX_PATH length
    * limitations on Windows. If the input is a local path the result will be

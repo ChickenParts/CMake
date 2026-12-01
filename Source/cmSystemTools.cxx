@@ -22,7 +22,8 @@
 #  define __has_feature(x) 0
 #endif
 
-#if !defined(__clang__) || __has_feature(cxx_thread_local)
+#if !defined(CMAKE_WIN95) &&                                                  \
+  (!defined(__clang__) || __has_feature(cxx_thread_local))
 #  define CM_HAVE_THREAD_LOCAL
 #endif
 
@@ -1132,20 +1133,35 @@ struct WindowsFileRetryInit
   bool Explicit;
 };
 
-WindowsFileRetryInit InitWindowsFileRetry(wchar_t const* const values[2],
-                                          unsigned int const defaults[2])
+#  ifdef CMAKE_WIN95
+using RetryRegistryChar = char;
+#  else
+using RetryRegistryChar = wchar_t;
+#  endif
+
+WindowsFileRetryInit InitWindowsFileRetry(
+  RetryRegistryChar const* const values[2], unsigned int const defaults[2])
 {
+#  ifdef CMAKE_WIN95
+  auto const openKey = RegOpenKeyExA;
+  auto const queryValue = RegQueryValueExA;
+  static char const configKey[] = "Software\\Kitware\\CMake\\Config";
+#  else
+  auto const openKey = RegOpenKeyExW;
+  auto const queryValue = RegQueryValueExW;
+  static wchar_t const configKey[] = L"Software\\Kitware\\CMake\\Config";
+#  endif
   unsigned int data[2] = { 0, 0 };
   HKEY const keys[2] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
   for (int k = 0; k < 2; ++k) {
     HKEY hKey;
-    if (RegOpenKeyExW(keys[k], L"Software\\Kitware\\CMake\\Config", 0,
-                      KEY_QUERY_VALUE, &hKey) == ERROR_SUCCESS) {
+    if (openKey(keys[k], configKey, 0, KEY_QUERY_VALUE, &hKey) ==
+        ERROR_SUCCESS) {
       for (int v = 0; v < 2; ++v) {
         DWORD dwData, dwType, dwSize = 4;
         if (!data[v] &&
-            RegQueryValueExW(hKey, values[v], 0, &dwType, (BYTE*)&dwData,
-                             &dwSize) == ERROR_SUCCESS &&
+            queryValue(hKey, values[v], 0, &dwType, (BYTE*)&dwData, &dwSize) ==
+              ERROR_SUCCESS &&
             dwType == REG_DWORD && dwSize == 4) {
           data[v] = static_cast<unsigned int>(dwData);
         }
@@ -1162,16 +1178,26 @@ WindowsFileRetryInit InitWindowsFileRetry(wchar_t const* const values[2],
 
 WindowsFileRetryInit InitWindowsFileRetry()
 {
+#  ifdef CMAKE_WIN95
+  static char const* const values[2] = { "FilesystemRetryCount",
+                                         "FilesystemRetryDelay" };
+#  else
   static wchar_t const* const values[2] = { L"FilesystemRetryCount",
                                             L"FilesystemRetryDelay" };
+#  endif
   static unsigned int const defaults[2] = { 5, 500 };
   return InitWindowsFileRetry(values, defaults);
 }
 
 WindowsFileRetryInit InitWindowsDirectoryRetry()
 {
+#  ifdef CMAKE_WIN95
+  static char const* const values[2] = { "FilesystemDirectoryRetryCount",
+                                         "FilesystemDirectoryRetryDelay" };
+#  else
   static wchar_t const* const values[2] = { L"FilesystemDirectoryRetryCount",
                                             L"FilesystemDirectoryRetryDelay" };
+#  endif
   static unsigned int const defaults[2] = { 120, 500 };
   WindowsFileRetryInit dirInit = InitWindowsFileRetry(values, defaults);
   if (dirInit.Explicit) {
@@ -1213,7 +1239,11 @@ cmSystemTools::WindowsFileRetry cmSystemTools::GetWindowsDirectoryRetry()
 cmSystemTools::WindowsVersion cmSystemTools::GetWindowsVersion()
 {
   /* Windows version number data.  */
+#  ifdef CMAKE_WIN95
+  OSVERSIONINFOA osviex;
+#  else
   OSVERSIONINFOEXW osviex;
+#  endif
   ZeroMemory(&osviex, sizeof(osviex));
   osviex.dwOSVersionInfoSize = sizeof(osviex);
 
@@ -1228,7 +1258,11 @@ cmSystemTools::WindowsVersion cmSystemTools::GetWindowsVersion()
 #      pragma warning(disable : 4996)
 #    endif
 #  endif
+#  ifdef CMAKE_WIN95
+  GetVersionExA(&osviex);
+#  else
   GetVersionExW((OSVERSIONINFOW*)&osviex);
+#  endif
 #  ifdef CM_WINDOWS_DEPRECATED_GetVersionEx
 #    ifdef __clang__
 #      pragma clang diagnostic pop
@@ -3131,8 +3165,13 @@ static int WinCryptRandom(void* data, size_t size)
 {
   int result = 0;
   HCRYPTPROV hProvider = 0;
+#  ifdef CMAKE_WIN95
+  if (CryptAcquireContextA(&hProvider, nullptr, nullptr, PROV_RSA_FULL,
+                           CRYPT_VERIFYCONTEXT)) {
+#  else
   if (CryptAcquireContextW(&hProvider, 0, 0, PROV_RSA_FULL,
                            CRYPT_VERIFYCONTEXT | CRYPT_SILENT)) {
+#  endif
     result = CryptGenRandom(hProvider, (DWORD)size, (BYTE*)data) ? 1 : 0;
     CryptReleaseContext(hProvider, 0);
   }
@@ -3249,9 +3288,21 @@ std::string FindOwnExecutable(char const* argv0)
 {
 #if defined(_WIN32) && !defined(__CYGWIN__)
   static_cast<void>(argv0);
+#  ifdef CMAKE_WIN95
+  char modulepath[_MAX_PATH];
+  DWORD length = ::GetModuleFileNameA(nullptr, modulepath, sizeof(modulepath));
+  if (!length || length >= sizeof(modulepath)) {
+    return {};
+  }
+  std::string exe;
+  if (!cmsys::Encoding::Win95ToUtf8(std::string(modulepath, length), exe)) {
+    return {};
+  }
+#  else
   wchar_t modulepath[_MAX_PATH];
   ::GetModuleFileNameW(nullptr, modulepath, sizeof(modulepath));
   std::string exe = cmsys::Encoding::ToNarrow(modulepath);
+#  endif
 #elif defined(__APPLE__)
   static_cast<void>(argv0);
 #  define CM_EXE_PATH_LOCAL_SIZE 16384
@@ -3499,6 +3550,11 @@ cm::optional<std::string> cmSystemTools::GetSystemConfigDirectory()
       return env;
     }
   }
+#  ifdef CMAKE_WIN95
+  // The legacy shell has no Local AppData known folder. The caller can
+  // explicitly supply CMAKE_CONFIG_DIR (or LOCALAPPDATA above).
+  return cm::nullopt;
+#  else
   LPWSTR lpwstr;
   if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, NULL, &lpwstr))) {
     return cm::nullopt;
@@ -3508,6 +3564,7 @@ cm::optional<std::string> cmSystemTools::GetSystemConfigDirectory()
   std::string config = cmsys::Encoding::ToNarrow(wstr);
   cmSystemTools::ConvertToUnixSlashes(config);
   return config;
+#  endif
 #else
   auto config = cmSystemTools::GetEnvVar("XDG_CONFIG_HOME");
   if (!config.has_value()) {
