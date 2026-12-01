@@ -37,6 +37,15 @@ set(uv_sources
   src/version.c
   )
 if(WIN32)
+  option(CMake_USE_WIN95_LIBUV "Build the experimental Win95 libuv process backend" OFF)
+endif()
+
+if(WIN32 AND CMake_USE_WIN95_LIBUV)
+  list(APPEND uv_defines WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0600)
+  list(APPEND uv_headers include/uv/win.h include/tree.h)
+  list(REMOVE_ITEM uv_sources src/threadpool.c)
+  list(APPEND uv_sources src/win/win95.c src/win/error.c)
+elseif(WIN32)
   list(APPEND uv_libraries
     advapi32
     dbghelp
@@ -345,7 +354,11 @@ add_library(cmlibuv STATIC ${uv_sources})
 target_link_libraries(cmlibuv ${uv_libraries})
 set_property(TARGET cmlibuv PROPERTY COMPILE_DEFINITIONS ${uv_defines})
 
-if(WIN32 AND CMake_BUILD_PCH)
+if(WIN32 AND CMake_USE_WIN95_LIBUV)
+  target_compile_definitions(cmlibuv PUBLIC UV_WIN95)
+endif()
+
+if(WIN32 AND CMake_BUILD_PCH AND NOT CMake_USE_WIN95_LIBUV)
   target_precompile_headers(cmlibuv PRIVATE "include/uv.h" "src/win/internal.h")
 endif()
 

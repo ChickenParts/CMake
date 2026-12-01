@@ -251,7 +251,7 @@ const char* uv_strerror(int err) {
 }
 #undef UV_STRERROR_GEN
 
-#if !defined(CMAKE_BOOTSTRAP) || defined(_WIN32)
+#if !defined(UV_WIN95) && (!defined(CMAKE_BOOTSTRAP) || defined(_WIN32))
 
 int uv_ip4_addr(const char* ip, int port, struct sockaddr_in* addr) {
   memset(addr, 0, sizeof(*addr));
@@ -685,6 +685,7 @@ size_t uv__count_bufs(const uv_buf_t bufs[], unsigned int nbufs) {
   return bytes;
 }
 
+#ifndef UV_WIN95
 int uv_recv_buffer_size(uv_handle_t* handle, int* value) {
   return uv__socket_sockopt(handle, SO_RCVBUF, value);
 }
@@ -692,6 +693,7 @@ int uv_recv_buffer_size(uv_handle_t* handle, int* value) {
 int uv_send_buffer_size(uv_handle_t* handle, int *value) {
   return uv__socket_sockopt(handle, SO_SNDBUF, value);
 }
+#endif
 
 int uv_fs_event_getpath(uv_fs_event_t* handle, char* buffer, size_t* size) {
   size_t required_len;
@@ -859,6 +861,11 @@ void uv__fs_readdir_cleanup(uv_fs_t* req) {
 
 
 int uv_loop_configure(uv_loop_t* loop, uv_loop_option option, ...) {
+#ifdef UV_WIN95
+  (void) loop;
+  (void) option;
+  return UV_ENOSYS;
+#else
   va_list ap;
   int err;
 
@@ -868,6 +875,7 @@ int uv_loop_configure(uv_loop_t* loop, uv_loop_option option, ...) {
   va_end(ap);
 
   return err;
+#endif
 }
 
 
@@ -903,6 +911,7 @@ uv_loop_t* uv_loop_new(void) {
 }
 
 
+#ifndef UV_WIN95
 /* Pause the CPU briefly to avoid burning power in spin-wait loops. */
 static void uv__cpu_relax(void) {
 #if defined(_WIN32)
@@ -1021,6 +1030,7 @@ int uv__async_spin(uv_async_t* handle) {
 #endif
   }
 }
+#endif
 
 
 int uv_loop_close(uv_loop_t* loop) {
@@ -1116,6 +1126,7 @@ void uv_free_cpu_info(uv_cpu_info_t* cpu_infos, int count) {
 #endif  /* __linux__ */
 }
 
+#ifndef UV_WIN95
 #ifdef _MSC_VER
 #define uv__exchange_int_relaxed(p, v)                                        \
   InterlockedExchangeNoFence((LONG volatile*)(p), v)
@@ -1215,6 +1226,12 @@ uint64_t uv_metrics_idle_time(uv_loop_t* loop) {
     idle_time += uv_hrtime() - entry_time;
   return idle_time;
 }
+
+#else
+void uv_library_shutdown(void) {
+  /* The Win95 process backend has no shared workers to tear down. */
+}
+#endif
 
 /* OS390 needs a different implementation, already provided in os390.c. */
 #ifndef __MVS__

@@ -497,7 +497,14 @@ struct uv__req_write_extra_s {
   CRITICAL_SECTION thread_lock;                                               \
   volatile HANDLE readfile_thread_handle;
 
+#ifdef UV_WIN95
+# define UV_WIN95_PIPE_FIELDS HANDLE win95_peer;
+#else
+# define UV_WIN95_PIPE_FIELDS
+#endif
+
 #define UV_PIPE_PRIVATE_FIELDS                                                \
+  UV_WIN95_PIPE_FIELDS                                                        \
   HANDLE handle;                                                              \
   WCHAR* name;                                                                \
   union {                                                                     \
