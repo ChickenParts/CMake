@@ -890,6 +890,11 @@ struct uv_pipe_s {
 
 UV_EXTERN int uv_pipe_init(uv_loop_t*, uv_pipe_t* handle, int ipc);
 UV_EXTERN int uv_pipe_open(uv_pipe_t*, uv_file file);
+#ifdef UV_WIN95
+/* Connect two initialized, unopened handles on the same loop. The write end
+ * can be passed to one or more children using UV_INHERIT_STREAM. */
+UV_EXTERN int uv_win95_pipe_pair(uv_pipe_t* reader, uv_pipe_t* writer);
+#endif
 UV_EXTERN int uv_pipe_bind(uv_pipe_t* handle, const char* name);
 UV_EXTERN int uv_pipe_bind2(uv_pipe_t* handle,
                             const char* name,

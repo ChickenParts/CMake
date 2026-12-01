@@ -507,7 +507,9 @@ struct uv__req_write_extra_s {
   volatile HANDLE readfile_thread_handle;
 
 #ifdef UV_WIN95
-# define UV_WIN95_PIPE_FIELDS HANDLE win95_peer;
+# define UV_WIN95_PIPE_FIELDS                                                 \
+  HANDLE win95_peer;                                                          \
+  struct uv__win95_pipe_pair_s* win95_pair;
 #else
 # define UV_WIN95_PIPE_FIELDS
 #endif

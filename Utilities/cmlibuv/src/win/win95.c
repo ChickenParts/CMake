@@ -11,6 +11,17 @@
 
 #define UV__WIN95_POLL_MS 10
 
+struct uv__win95_pipe_peer {
+  struct uv__win95_pipe_peer* next;
+  HANDLE process;
+};
+
+struct uv__win95_pipe_pair_s {
+  struct uv__win95_pipe_peer* peers;
+  unsigned int refs;
+  int writer_open;
+};
+
 static void uv__win95_close_handle(HANDLE handle) {
   if (handle != NULL && handle != INVALID_HANDLE_VALUE)
     CloseHandle(handle);
@@ -23,6 +34,25 @@ static int uv__win95_duplicate(HANDLE source, HANDLE* target, BOOL inherit) {
                        DUPLICATE_SAME_ACCESS))
     return uv_translate_sys_error(GetLastError());
   return 0;
+}
+
+static void uv__win95_close_pipe_pair(uv_pipe_t* pipe) {
+  struct uv__win95_pipe_pair_s* pair = pipe->win95_pair;
+  struct uv__win95_pipe_peer* peer;
+
+  if (pair == NULL)
+    return;
+  pipe->win95_pair = NULL;
+  if (pipe->flags & UV_HANDLE_WRITABLE)
+    pair->writer_open = 0;
+  if (--pair->refs != 0)
+    return;
+  while ((peer = pair->peers) != NULL) {
+    pair->peers = peer->next;
+    CloseHandle(peer->process);
+    uv__free(peer);
+  }
+  uv__free(pair);
 }
 
 
@@ -137,6 +167,7 @@ void uv_close(uv_handle_t* handle, uv_close_cb cb) {
       uv_pipe_t* pipe = (uv_pipe_t*) handle;
       uv__win95_close_handle(pipe->handle);
       uv__win95_close_handle(pipe->win95_peer);
+      uv__win95_close_pipe_pair(pipe);
       pipe->handle = INVALID_HANDLE_VALUE;
       pipe->win95_peer = NULL;
       break;
@@ -180,10 +211,45 @@ int uv_pipe_init(uv_loop_t* loop, uv_pipe_t* pipe, int ipc) {
   pipe->ipc = ipc;
   pipe->handle = INVALID_HANDLE_VALUE;
   pipe->win95_peer = NULL;
+  pipe->win95_pair = NULL;
   pipe->write_queue_size = 0;
   pipe->alloc_cb = NULL;
   pipe->read_cb = NULL;
   pipe->stream.conn.shutdown_req = NULL;
+  return 0;
+}
+
+int uv_win95_pipe_pair(uv_pipe_t* reader, uv_pipe_t* writer) {
+  struct uv__win95_pipe_pair_s* pair;
+  HANDLE read_end;
+  HANDLE write_end;
+
+  if (reader == NULL || writer == NULL || reader == writer ||
+      reader->type != UV_NAMED_PIPE || writer->type != UV_NAMED_PIPE ||
+      reader->loop != writer->loop || reader->ipc || writer->ipc ||
+      uv__is_closing(reader) || uv__is_closing(writer))
+    return UV_EINVAL;
+  if (reader->handle != INVALID_HANDLE_VALUE ||
+      writer->handle != INVALID_HANDLE_VALUE)
+    return UV_EBUSY;
+
+  pair = uv__calloc(1, sizeof(*pair));
+  if (pair == NULL)
+    return UV_ENOMEM;
+  /* Neither endpoint is inheritable. uv_spawn duplicates only the endpoint
+   * selected for the child's standard streams with inheritance enabled. */
+  if (!CreatePipe(&read_end, &write_end, NULL, 0)) {
+    int err = uv_translate_sys_error(GetLastError());
+    uv__free(pair);
+    return err;
+  }
+  pair->refs = 2;
+  pair->writer_open = 1;
+  reader->win95_pair = writer->win95_pair = pair;
+  reader->handle = read_end;
+  writer->handle = write_end;
+  reader->flags |= UV_HANDLE_READABLE;
+  writer->flags |= UV_HANDLE_WRITABLE;
   return 0;
 }
 
@@ -233,6 +299,36 @@ static int uv__win95_read_error(uv_pipe_t* pipe, DWORD err) {
   return 1;
 }
 
+static DWORD uv__win95_pipe_writer_status(uv_pipe_t* pipe) {
+  struct uv__win95_pipe_pair_s* pair = pipe->win95_pair;
+  struct uv__win95_pipe_peer** link;
+  struct uv__win95_pipe_peer* peer;
+  DWORD status;
+  DWORD result;
+
+  if (pair == NULL)
+    return WaitForSingleObject(pipe->win95_peer, 0);
+
+  /* Track the original endpoint and every child we hand a duplicate to.
+   * A child can close its duplicate early or pass it on independently. */
+  result = pair->writer_open ? WAIT_TIMEOUT : WAIT_OBJECT_0;
+  link = &pair->peers;
+  while ((peer = *link) != NULL) {
+    status = WaitForSingleObject(peer->process, 0);
+    if (status == WAIT_FAILED)
+      return WAIT_FAILED;
+    if (status == WAIT_OBJECT_0) {
+      *link = peer->next;
+      CloseHandle(peer->process);
+      uv__free(peer);
+    } else {
+      result = WAIT_TIMEOUT;
+      link = &peer->next;
+    }
+  }
+  return result;
+}
+
 
 static int uv__win95_read_pipe(uv_pipe_t* pipe) {
   uv_buf_t buf;
@@ -240,10 +336,10 @@ static int uv__win95_read_pipe(uv_pipe_t* pipe) {
   DWORD count;
   DWORD status;
 
-  /* If the child is already dead, a subsequent empty peek is sufficient
-   * for the process-owned stdout/stderr pipes on Win95. A closed empty
-   * anonymous pipe can still report a successful peek with zero bytes. */
-  status = WaitForSingleObject(pipe->win95_peer, 0);
+  /* A closed empty Win95 pipe peeks exactly like an open empty pipe.
+   * Sample the writers first so an empty peek after they exit means their
+   * final bytes have already been drained. */
+  status = uv__win95_pipe_writer_status(pipe);
   if (status == WAIT_FAILED)
     return uv__win95_read_error(pipe, GetLastError());
 
@@ -565,7 +661,83 @@ struct uv__win95_stdio {
   HANDLE reader;
   HANDLE peer;
   uv_pipe_t* pipe;
+  struct uv__win95_pipe_pair_s* pair;
+  struct uv__win95_pipe_peer* writer;
 };
+
+static int uv__win95_spawn_lock(HANDLE* mutex) {
+  static const char hex[] = "0123456789abcdef";
+  char name[] = "libuv.win95.spawn.00000000";
+  DWORD pid = GetCurrentProcessId();
+  DWORD status;
+  unsigned int i;
+
+  /* Win95 inherits every flagged handle. Keep temporary inheritable
+   * duplicates from leaking between simultaneous libuv spawns. */
+  for (i = 0; i < 8; ++i) {
+    name[sizeof(name) - 2 - i] = hex[pid & 15];
+    pid >>= 4;
+  }
+  *mutex = CreateMutexA(NULL, FALSE, name);
+  if (*mutex == NULL)
+    return uv_translate_sys_error(GetLastError());
+  status = WaitForSingleObject(*mutex, INFINITE);
+  if (status != WAIT_OBJECT_0 && status != WAIT_ABANDONED) {
+    int err = uv_translate_sys_error(GetLastError());
+    CloseHandle(*mutex);
+    *mutex = NULL;
+    return err;
+  }
+  return 0;
+}
+
+void uv_disable_stdio_inheritance(void) {
+  typedef BOOL (WINAPI *set_handle_information_fn)(HANDLE, DWORD, DWORD);
+  static const DWORD stdio[] = {
+    STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE
+  };
+  set_handle_information_fn set_info;
+  STARTUPINFOA startup;
+  unsigned int count;
+  unsigned int i;
+  unsigned char* handles;
+  HANDLE handle;
+
+  /* Win95 cannot change the flag in place. The legacy spawn path creates
+   * its pipe endpoints non-inheritable and opts in on the child duplicates.
+   * Still honor the normal best-effort operation on Windows hosts where the
+   * later API is implemented. */
+  set_info = (set_handle_information_fn)
+      GetProcAddress(GetModuleHandleA("KERNEL32.DLL"), "SetHandleInformation");
+  if (set_info == NULL)
+    return;
+  for (i = 0; i < ARRAY_SIZE(stdio); ++i) {
+    handle = GetStdHandle(stdio[i]);
+    if (handle != NULL && handle != INVALID_HANDLE_VALUE)
+      set_info(handle, HANDLE_FLAG_INHERIT, 0);
+  }
+
+  memset(&startup, 0, sizeof(startup));
+  startup.cb = sizeof(startup);
+  GetStartupInfoA(&startup);
+  if (startup.lpReserved2 == NULL || startup.cbReserved2 < sizeof(count))
+    return;
+  memcpy(&count, startup.lpReserved2, sizeof(count));
+  if (count > 256 || sizeof(count) + count * (1 + sizeof(HANDLE)) >
+                         startup.cbReserved2)
+    return;
+  /* Inherited CRT descriptors: count, one flag byte per entry, then the
+   * corresponding native handles (possibly unaligned). */
+  handles = startup.lpReserved2 + sizeof(count) + count;
+  for (i = 0; i < count; ++i) {
+    if (!(startup.lpReserved2[sizeof(count) + i] & 1))
+      continue;
+    memcpy(&handle, handles + i * sizeof(handle), sizeof(handle));
+    if (handle != NULL && handle != INVALID_HANDLE_VALUE &&
+        handle != (HANDLE) -2)
+      set_info(handle, HANDLE_FLAG_INHERIT, 0);
+  }
+}
 
 
 static int uv__win95_child_stdio(uv_loop_t* loop,
@@ -587,8 +759,21 @@ static int uv__win95_child_stdio(uv_loop_t* loop,
     source = owned;
   } else if (entry->flags == UV_INHERIT_FD) {
     source = (HANDLE) _get_osfhandle(entry->data.fd);
-    if (source == INVALID_HANDLE_VALUE)
+    if (source == INVALID_HANDLE_VALUE || source == NULL || source == (HANDLE) -2)
       return UV_EBADF;
+  } else if (entry->flags == UV_INHERIT_STREAM) {
+    pipe = (uv_pipe_t*) entry->data.stream;
+    if (pipe == NULL || pipe->loop != loop || pipe->type != UV_NAMED_PIPE ||
+        uv__is_closing(pipe) || pipe->handle == INVALID_HANDLE_VALUE ||
+        !(pipe->flags & (index == 0 ? UV_HANDLE_READABLE : UV_HANDLE_WRITABLE)))
+      return UV_EINVAL;
+    source = pipe->handle;
+    if (index != 0 && pipe->win95_pair != NULL) {
+      stdio->pair = pipe->win95_pair;
+      stdio->writer = uv__malloc(sizeof(*stdio->writer));
+      if (stdio->writer == NULL)
+        return UV_ENOMEM;
+    }
   } else if (entry->flags == (UV_CREATE_PIPE | UV_WRITABLE_PIPE)) {
     pipe = (uv_pipe_t*) entry->data.stream;
     if (pipe == NULL || pipe->loop != loop || pipe->type != UV_NAMED_PIPE ||
@@ -614,6 +799,7 @@ int uv_spawn(uv_loop_t* loop,
   struct uv__win95_stdio stdio[3];
   STARTUPINFOA startup;
   PROCESS_INFORMATION child;
+  HANDLE spawn_mutex;
   char* application;
   char* command;
   char* env;
@@ -642,6 +828,7 @@ int uv_spawn(uv_loop_t* loop,
   application = NULL;
   command = NULL;
   cwd = NULL;
+  spawn_mutex = NULL;
   env = NULL;
   size = 0;
   memset(stdio, 0, sizeof(stdio));
@@ -679,6 +866,9 @@ int uv_spawn(uv_loop_t* loop,
     strcpy(executable, application);
   }
 
+  err = uv__win95_spawn_lock(&spawn_mutex);
+  if (err != 0)
+    goto done;
   for (i = 0; i < 3; ++i) {
     err = uv__win95_child_stdio(loop,
                                 i < options->stdio_count ? &options->stdio[i]
@@ -720,7 +910,7 @@ int uv_spawn(uv_loop_t* loop,
   /* Give each capture stream a process reference independent of uv_close on
    * the process handle, so its final data can still be drained. */
   for (i = 0; i < 3; ++i) {
-    if (stdio[i].pipe == NULL)
+    if (stdio[i].pipe == NULL && stdio[i].writer == NULL)
       continue;
     err = uv__win95_duplicate(child.hProcess, &stdio[i].peer, FALSE);
     if (err != 0) {
@@ -733,13 +923,19 @@ int uv_spawn(uv_loop_t* loop,
   process->process_handle = child.hProcess;
   child.hProcess = NULL;
   for (i = 0; i < 3; ++i) {
-    if (stdio[i].pipe == NULL)
-      continue;
-    stdio[i].pipe->handle = stdio[i].reader;
-    stdio[i].pipe->win95_peer = stdio[i].peer;
-    stdio[i].pipe->flags |= UV_HANDLE_READABLE;
-    stdio[i].reader = NULL;
-    stdio[i].peer = NULL;
+    if (stdio[i].pipe != NULL) {
+      stdio[i].pipe->handle = stdio[i].reader;
+      stdio[i].pipe->win95_peer = stdio[i].peer;
+      stdio[i].pipe->flags |= UV_HANDLE_READABLE;
+      stdio[i].reader = NULL;
+      stdio[i].peer = NULL;
+    } else if (stdio[i].writer != NULL) {
+      stdio[i].writer->process = stdio[i].peer;
+      stdio[i].writer->next = stdio[i].pair->peers;
+      stdio[i].pair->peers = stdio[i].writer;
+      stdio[i].writer = NULL;
+      stdio[i].peer = NULL;
+    }
   }
   uv__handle_start(process);
 
@@ -748,6 +944,11 @@ done:
     uv__win95_close_handle(stdio[i].child);
     uv__win95_close_handle(stdio[i].reader);
     uv__win95_close_handle(stdio[i].peer);
+    uv__free(stdio[i].writer);
+  }
+  if (spawn_mutex != NULL) {
+    ReleaseMutex(spawn_mutex);
+    CloseHandle(spawn_mutex);
   }
   uv__win95_close_handle(child.hThread);
   uv__win95_close_handle(child.hProcess);

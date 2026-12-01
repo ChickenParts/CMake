@@ -22,6 +22,36 @@
 #  include <windows.h>
 #endif
 
+namespace {
+bool SetupPipe(uv_loop_t& loop, cm::uv_pipe_ptr& reader, cm::uv_pipe_ptr& writer,
+               uv_stdio_container_t* childOutput = nullptr)
+{
+  if (reader.init(loop, 0) < 0 || writer.init(loop, 0) < 0) {
+    return false;
+  }
+#ifdef UV_WIN95
+  if (uv_win95_pipe_pair(reader, writer) < 0) {
+    return false;
+  }
+  if (childOutput) {
+    childOutput->flags = UV_INHERIT_STREAM;
+    childOutput->data.stream = writer;
+  }
+#else
+  int fds[2];
+  if (cmGetPipes(fds) < 0 || uv_pipe_open(reader, fds[0]) < 0 ||
+      uv_pipe_open(writer, fds[1]) < 0) {
+    return false;
+  }
+  if (childOutput) {
+    childOutput->flags = UV_INHERIT_FD;
+    childOutput->data.fd = fds[1];
+  }
+#endif
+  return true;
+}
+}
+
 struct cmUVProcessChain::InternalData
 {
   struct StreamData
@@ -249,27 +279,10 @@ bool cmUVProcessChain::InternalData::Prepare(
       break;
 
     case cmUVProcessChainBuilder::Builtin: {
-      int pipeFd[2];
-      if (cmGetPipes(pipeFd) < 0) {
+      if (!SetupPipe(*this->Loop, outputData.BuiltinStream,
+                     this->TempOutputPipe, &outputData.Stdio)) {
         return false;
       }
-
-      if (outputData.BuiltinStream.init(*this->Loop, 0) < 0) {
-        return false;
-      }
-      if (uv_pipe_open(outputData.BuiltinStream, pipeFd[0]) < 0) {
-        return false;
-      }
-
-      if (this->TempOutputPipe.init(*this->Loop, 0) < 0) {
-        return false;
-      }
-      if (uv_pipe_open(this->TempOutputPipe, pipeFd[1]) < 0) {
-        return false;
-      }
-
-      outputData.Stdio.flags = UV_INHERIT_FD;
-      outputData.Stdio.data.fd = pipeFd[1];
     } break;
 
     case cmUVProcessChainBuilder::External:
@@ -288,30 +301,10 @@ bool cmUVProcessChain::InternalData::Prepare(
 
     case cmUVProcessChainBuilder::Builtin: {
       if (this->Builder->MergedBuiltinStreams) {
-        errorData.Stdio.flags = UV_INHERIT_FD;
-        errorData.Stdio.data.fd = outputData.Stdio.data.fd;
-      } else {
-        int pipeFd[2];
-        if (cmGetPipes(pipeFd) < 0) {
-          return false;
-        }
-
-        if (errorData.BuiltinStream.init(*this->Loop, 0) < 0) {
-          return false;
-        }
-        if (uv_pipe_open(errorData.BuiltinStream, pipeFd[0]) < 0) {
-          return false;
-        }
-
-        if (this->TempErrorPipe.init(*this->Loop, 0) < 0) {
-          return false;
-        }
-        if (uv_pipe_open(this->TempErrorPipe, pipeFd[1]) < 0) {
-          return false;
-        }
-
-        errorData.Stdio.flags = UV_INHERIT_FD;
-        errorData.Stdio.data.fd = pipeFd[1];
+        errorData.Stdio = outputData.Stdio;
+      } else if (!SetupPipe(*this->Loop, errorData.BuiltinStream,
+                            this->TempErrorPipe, &errorData.Stdio)) {
+        return false;
       }
     } break;
 
@@ -330,22 +323,7 @@ bool cmUVProcessChain::InternalData::Prepare(
 
     if (!first) {
       auto& prevProcess = *this->Processes[i - 1];
-
-      int pipeFd[2];
-      if (cmGetPipes(pipeFd) < 0) {
-        return false;
-      }
-
-      if (prevProcess.OutputPipe.init(*this->Loop, 0) < 0) {
-        return false;
-      }
-      if (uv_pipe_open(prevProcess.OutputPipe, pipeFd[1]) < 0) {
-        return false;
-      }
-      if (process.InputPipe.init(*this->Loop, 0) < 0) {
-        return false;
-      }
-      if (uv_pipe_open(process.InputPipe, pipeFd[0]) < 0) {
+      if (!SetupPipe(*this->Loop, process.InputPipe, prevProcess.OutputPipe)) {
         return false;
       }
     }
