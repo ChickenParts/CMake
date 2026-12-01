@@ -28,11 +28,20 @@ static int uv__win95_duplicate(HANDLE source, HANDLE* target, BOOL inherit) {
 
 int uv_loop_init(uv_loop_t* loop) {
   struct heap* timers;
+  HANDLE wakeup;
 
   timers = uv__malloc(sizeof(*timers));
   if (timers == NULL)
     return UV_ENOMEM;
+  wakeup = CreateEventA(NULL, FALSE, FALSE, NULL);
+  if (wakeup == NULL) {
+    int err = uv_translate_sys_error(GetLastError());
+    uv__free(timers);
+    return err;
+  }
   memset(loop, 0, sizeof(*loop));
+  loop->win95_wakeup = wakeup;
+  InitializeCriticalSection(&loop->win95_async_lock);
   uv__queue_init(&loop->handle_queue);
   heap_init(timers);
   loop->timer_heap = timers;
@@ -42,6 +51,8 @@ int uv_loop_init(uv_loop_t* loop) {
 
 
 void uv__loop_close(uv_loop_t* loop) {
+  DeleteCriticalSection(&loop->win95_async_lock);
+  CloseHandle(loop->win95_wakeup);
   uv__free(loop->timer_heap);
 }
 
@@ -70,12 +81,13 @@ int uv_backend_timeout(const uv_loop_t* loop) {
   unsigned int children;
   int timeout;
 
-  if (loop->stop_flag || !uv_loop_alive(loop) || loop->endgame_handles != NULL)
+  if (loop->stop_flag || !uv_loop_alive(loop) || loop->endgame_handles != NULL ||
+      loop->idle_handles != NULL)
     return 0;
   timeout = uv__next_timeout(loop);
   if (timeout >= 0 && timeout <= UV__WIN95_POLL_MS)
     return timeout;
-  children = 0;
+  children = 1;  /* The async wake event also occupies a wait slot. */
   uv__queue_foreach(q, &loop->handle_queue) {
     handle = uv__queue_data(q, uv_handle_t, handle_queue);
     if (!uv__is_active(handle))
@@ -99,10 +111,27 @@ int uv_is_closing(const uv_handle_t* handle) {
 
 
 void uv_close(uv_handle_t* handle, uv_close_cb cb) {
-  assert(!uv__is_closing(handle));
+  if (uv__is_closing(handle)) {
+    assert(0);
+    return;
+  }
   switch (handle->type) {
     case UV_TIMER:
       uv__timer_close((uv_timer_t*) handle);
+      break;
+    case UV_IDLE:
+      uv_idle_stop((uv_idle_t*) handle);
+      break;
+    case UV_PREPARE:
+      uv_prepare_stop((uv_prepare_t*) handle);
+      break;
+    case UV_CHECK:
+      uv_check_stop((uv_check_t*) handle);
+      break;
+    case UV_ASYNC:
+      EnterCriticalSection(&handle->loop->win95_async_lock);
+      ((uv_async_t*) handle)->pending = -1;
+      LeaveCriticalSection(&handle->loop->win95_async_lock);
       break;
     case UV_NAMED_PIPE: {
       uv_pipe_t* pipe = (uv_pipe_t*) handle;
@@ -273,6 +302,48 @@ static int uv__win95_process_exit(uv_process_t* process) {
 }
 
 
+int uv_async_init(uv_loop_t* loop, uv_async_t* handle, uv_async_cb cb) {
+  uv__handle_init(loop, (uv_handle_t*) handle, UV_ASYNC);
+  handle->pending = 0;
+  handle->async_cb = cb;
+  uv__handle_start(handle);
+  return 0;
+}
+
+
+int uv_async_send(uv_async_t* handle) {
+  uv_loop_t* loop = handle->loop;
+  int err;
+
+  err = 0;
+  EnterCriticalSection(&loop->win95_async_lock);
+  if (handle->pending == 0) {
+    handle->pending = 1;
+    if (!SetEvent(loop->win95_wakeup)) {
+      err = uv_translate_sys_error(GetLastError());
+      handle->pending = 0;
+    }
+  }
+  LeaveCriticalSection(&loop->win95_async_lock);
+  return err;
+}
+
+
+static int uv__win95_async_dispatch(uv_async_t* handle) {
+  uv_loop_t* loop = handle->loop;
+  int pending;
+
+  EnterCriticalSection(&loop->win95_async_lock);
+  pending = handle->pending == 1;
+  if (pending)
+    handle->pending = 0;
+  LeaveCriticalSection(&loop->win95_async_lock);
+  if (pending && handle->async_cb != NULL)
+    handle->async_cb(handle);
+  return pending;
+}
+
+
 static int uv__win95_poll(uv_loop_t* loop) {
   struct uv__queue* q;
   struct uv__queue* last;
@@ -288,6 +359,8 @@ static int uv__win95_poll(uv_loop_t* loop) {
         progress |= uv__win95_read_pipe((uv_pipe_t*) handle);
       else if (handle->type == UV_PROCESS)
         progress |= uv__win95_process_exit((uv_process_t*) handle);
+      else if (handle->type == UV_ASYNC)
+        progress |= uv__win95_async_dispatch((uv_async_t*) handle);
     }
     if (q == last)
       break;
@@ -302,7 +375,8 @@ static void uv__win95_wait(uv_loop_t* loop, DWORD timeout) {
   DWORD count;
   uv_handle_t* handle;
 
-  count = 0;
+  count = 1;
+  children[0] = loop->win95_wakeup;
   uv__queue_foreach(q, &loop->handle_queue) {
     handle = uv__queue_data(q, uv_handle_t, handle_queue);
     if (!uv__is_active(handle))
@@ -312,10 +386,7 @@ static void uv__win95_wait(uv_loop_t* loop, DWORD timeout) {
   }
   if (timeout == 0)
     return;
-  if (count == 0)
-    Sleep(timeout);
-  else if (WaitForMultipleObjects(count, children, FALSE, timeout) ==
-           WAIT_FAILED)
+  if (WaitForMultipleObjects(count, children, FALSE, timeout) == WAIT_FAILED)
     uv_fatal_error(GetLastError(), "WaitForMultipleObjects");
 }
 
@@ -327,11 +398,14 @@ int uv_run(uv_loop_t* loop, uv_run_mode mode) {
   if (mode == UV_RUN_DEFAULT && uv_loop_alive(loop) && !loop->stop_flag)
     uv__run_timers(loop);
   while (uv_loop_alive(loop) && !loop->stop_flag) {
+    uv__idle_invoke(loop);
+    uv__prepare_invoke(loop);
     progress = uv__win95_poll(loop);
     if (!progress && mode != UV_RUN_NOWAIT)
       uv__win95_wait(loop, (DWORD) uv_backend_timeout(loop));
     if (!progress)
       uv__win95_poll(loop);
+    uv__check_invoke(loop);
     uv__win95_finish_closes(loop);
     uv_update_time(loop);
     uv__run_timers(loop);
@@ -343,7 +417,7 @@ int uv_run(uv_loop_t* loop, uv_run_mode mode) {
 }
 
 
-static int uv__win95_ansi(const char* utf8, char** result) {
+int uv__win95_ansi(const char* utf8, char** result) {
   WCHAR* wide;
   char* ansi;
   const unsigned char* p;
@@ -685,12 +759,10 @@ done:
 }
 
 
-int uv_process_kill(uv_process_t* process, int signum) {
+static int uv__win95_kill(HANDLE process, int signum) {
   DWORD status;
 
-  if (uv__is_closing(process) || process->process_handle == INVALID_HANDLE_VALUE)
-    return UV_ESRCH;
-  status = WaitForSingleObject(process->process_handle, 0);
+  status = WaitForSingleObject(process, 0);
   if (status == WAIT_OBJECT_0)
     return UV_ESRCH;
   if (status == WAIT_FAILED)
@@ -699,8 +771,41 @@ int uv_process_kill(uv_process_t* process, int signum) {
     return 0;
   if (signum != SIGTERM && signum != SIGINT && signum != SIGKILL)
     return UV_ENOSYS;
-  if (!TerminateProcess(process->process_handle, 1))
+  if (!TerminateProcess(process, 1))
     return uv_translate_sys_error(GetLastError());
-  process->exit_signal = signum;
   return 0;
+}
+
+
+int uv_process_kill(uv_process_t* process, int signum) {
+  int err;
+  if (uv__is_closing(process) || process->process_handle == INVALID_HANDLE_VALUE)
+    return UV_ESRCH;
+  err = uv__win95_kill(process->process_handle, signum);
+  if (err == 0 && signum != 0)
+    process->exit_signal = signum;
+  return err;
+}
+
+
+int uv_kill(int pid, int signum) {
+  HANDLE process;
+  DWORD access;
+  DWORD err;
+  int result;
+
+  if (pid == 0)
+    return uv__win95_kill(GetCurrentProcess(), signum);
+  access = SYNCHRONIZE;
+  if (signum != 0)
+    access |= PROCESS_TERMINATE;
+  process = OpenProcess(access, FALSE, (DWORD) pid);
+  if (process == NULL) {
+    err = GetLastError();
+    return err == ERROR_INVALID_PARAMETER ? UV_ESRCH
+                                          : uv_translate_sys_error(err);
+  }
+  result = uv__win95_kill(process, signum);
+  CloseHandle(process);
+  return result;
 }

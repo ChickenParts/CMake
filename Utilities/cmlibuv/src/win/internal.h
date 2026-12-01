@@ -22,6 +22,10 @@
 #ifndef UV_WIN_INTERNAL_H_
 #define UV_WIN_INTERNAL_H_
 
+#ifdef UV_WIN95
+int uv__win95_ansi(const char* utf8, char** result);
+#endif
+
 #if defined(_MSC_VER)
 # pragma warning(push,1)
 #endif

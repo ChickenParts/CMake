@@ -316,7 +316,16 @@ typedef struct {
   char* errmsg;
 } uv_lib_t;
 
+#ifdef UV_WIN95
+# define UV_WIN95_LOOP_FIELDS                                                 \
+  HANDLE win95_wakeup;                                                        \
+  CRITICAL_SECTION win95_async_lock;
+#else
+# define UV_WIN95_LOOP_FIELDS
+#endif
+
 #define UV_LOOP_PRIVATE_FIELDS                                                \
+  UV_WIN95_LOOP_FIELDS                                                        \
     /* The loop's I/O completion port */                                      \
   HANDLE iocp;                                                                \
   /* The current time according to the event loop. in msecs. */               \

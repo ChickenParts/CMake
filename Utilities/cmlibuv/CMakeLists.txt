@@ -44,7 +44,8 @@ if(WIN32 AND CMake_USE_WIN95_LIBUV)
   list(APPEND uv_defines WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0600)
   list(APPEND uv_headers include/uv/win.h include/tree.h)
   list(REMOVE_ITEM uv_sources src/threadpool.c)
-  list(APPEND uv_sources src/win/win95.c src/win/error.c)
+  list(APPEND uv_sources src/win/win95.c src/win/win95-fs.c src/win/win95-util.c
+    src/win/error.c src/win/loop-watcher.c)
 elseif(WIN32)
   list(APPEND uv_libraries
     advapi32
