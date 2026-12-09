@@ -102,6 +102,11 @@ UNIX Platforms
 ``Catamount``
   Operating system for Cray XT series
 
+``ChickenOS``
+  .. versionadded:: 4.5
+
+  Unix-like operating system
+
 ``CrayLinuxEnvironment``
   .. versionadded:: 3.5
 
