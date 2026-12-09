@@ -1,0 +1,2 @@
+set(CHICKENOS 1)
+set(UNIX 1)
