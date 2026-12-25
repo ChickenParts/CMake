@@ -863,8 +863,8 @@ int uv_spawn(uv_loop_t* loop,
   if (err != 0)
     goto done;
 
-  /* A full path can be passed straight through, preserving the executable
-   * spelling independent of argv[0]. SearchPath handles bare command names. */
+  /* SearchPath handles bare command names. Keep the executable path
+   * independent of argv[0]. */
   if (strchr(application, '\\') == NULL && strchr(application, '/') == NULL &&
       strchr(application, ':') == NULL) {
     n = SearchPathA(NULL, application, ".exe", sizeof(executable),
@@ -884,6 +884,10 @@ int uv_spawn(uv_loop_t* loop,
     }
     strcpy(executable, application);
   }
+  /* Win95 CreateProcessA requires backslashes in lpApplicationName. */
+  for (i = 0; executable[i] != '\0'; ++i)
+    if (executable[i] == '/')
+      executable[i] = '\\';
 
   err = uv__win95_spawn_lock(&spawn_mutex);
   if (err != 0)
