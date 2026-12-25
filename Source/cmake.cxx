@@ -2379,10 +2379,12 @@ void cmake::SetGlobalGenerator(std::unique_ptr<cmGlobalGenerator> gg)
 int cmake::DoPreConfigureChecks()
 {
   // Make sure the Source directory contains a CMakeLists.txt file.
-  std::string const& home = this->GetHomeDirectory();
-  cm::string_view const slash =
-    home.empty() || home.back() != '/' ? "/"_s : ""_s;
-  std::string srcList = cmStrCat(home, slash, this->CMakeListName);
+  auto listPath = [this](std::string const& dir) {
+    cm::string_view const slash =
+      dir.empty() || dir.back() != '/' ? "/"_s : ""_s;
+    return cmStrCat(dir, slash, this->CMakeListName);
+  };
+  std::string srcList = listPath(this->GetHomeDirectory());
   if (!cmSystemTools::FileExists(srcList)) {
     std::string err;
     if (cmSystemTools::FileIsDirectory(this->GetHomeDirectory())) {
@@ -2405,7 +2407,7 @@ int cmake::DoPreConfigureChecks()
   // do a sanity check on some values
   if (cmValue dir =
         this->State->GetInitializedCacheValue("CMAKE_HOME_DIRECTORY")) {
-    std::string cacheStart = cmStrCat(*dir, '/', this->CMakeListName);
+    std::string cacheStart = listPath(*dir);
     if (!cmSystemTools::SameFile(cacheStart, srcList)) {
       std::string message =
         cmStrCat("The source \""_s, srcList,
